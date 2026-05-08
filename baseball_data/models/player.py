@@ -18,6 +18,8 @@ class Player(models.Model):
         ('LF', 'Left Field'),
         ('CF', 'Center Field'),
         ('RF', 'Right Field'),
+        ('IF', 'Infielder'),
+        ('OF', 'Outfielder'),
         ('DH', 'Designated Hitter'),
     ]
 
