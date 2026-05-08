@@ -5,3 +5,4 @@ from .game import Game
 from .batting import BattingStat
 from .pitching import PitchingStat
 from .fielding import FieldingStat
+from .contract import ContractSalary

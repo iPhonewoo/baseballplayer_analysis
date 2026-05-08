@@ -7,6 +7,7 @@ from .models import (
     BattingStat,
     PitchingStat,
     FieldingStat,
+    ContractSalary,
 )
 
 admin.site.register(Nationality)
@@ -16,4 +17,5 @@ admin.site.register(Game)
 admin.site.register(BattingStat)
 admin.site.register(PitchingStat)
 admin.site.register(FieldingStat)
+admin.site.register(ContractSalary)
 
