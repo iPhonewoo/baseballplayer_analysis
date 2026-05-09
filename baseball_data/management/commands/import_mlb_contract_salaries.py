@@ -9,8 +9,8 @@ Django command: import_mlb_contract_salaries
 python manage.py import_mlb_contract_salaries
 python manage.py import_mlb_contract_salaries --start-year 1985 --end-year 2016
 python manage.py import_mlb_contract_salaries --start-year 2010 --limit 100
-python manage.py import_mlb_contract_salaries --source-url data\\mlb_salaries_2024.csv
-python manage.py import_mlb_contract_salaries --source-url data\\mlb_salaries_2024.csv --no-create-players
+python manage.py import_mlb_contract_salaries --source-url data/mlb_salaries_2024.csv
+python manage.py import_mlb_contract_salaries --source-url data/mlb_salaries_2024.csv --no-create-players
 
 選項：
 --start-year         只匯入此年份之後的薪資。
@@ -21,8 +21,9 @@ python manage.py import_mlb_contract_salaries --source-url data\\mlb_salaries_20
 """
 
 import argparse
+from pathlib import Path
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from baseball_data.crawler.fetch_mlb_contracts import (
     SALARIES_CSV_URL,
@@ -40,8 +41,8 @@ class Command(BaseCommand):
             "  python manage.py import_mlb_contract_salaries\n"
             "  python manage.py import_mlb_contract_salaries --start-year 1985 --end-year 2016\n"
             "  python manage.py import_mlb_contract_salaries --start-year 2010 --limit 100\n"
-            "  python manage.py import_mlb_contract_salaries --source-url data\\mlb_salaries_2024.csv\n"
-            "  python manage.py import_mlb_contract_salaries --source-url data\\mlb_salaries_2024.csv --no-create-players"
+            "  python manage.py import_mlb_contract_salaries --source-url data/mlb_salaries_2024.csv\n"
+            "  python manage.py import_mlb_contract_salaries --source-url data/mlb_salaries_2024.csv --no-create-players"
         )
         parser.add_argument(
             "--start-year",
@@ -76,13 +77,24 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        summary = import_mlb_contract_salaries(
-            start_year=options["start_year"],
-            end_year=options["end_year"],
-            limit=options["limit"],
-            create_missing_players=not options["no_create_players"],
-            source_url=options["source_url"],
-        )
+        try:
+            summary = import_mlb_contract_salaries(
+                start_year=options["start_year"],
+                end_year=options["end_year"],
+                limit=options["limit"],
+                create_missing_players=not options["no_create_players"],
+                source_url=options["source_url"],
+            )
+        except FileNotFoundError as exc:
+            source_url = options["source_url"]
+            normalized_path = Path(source_url.replace("\\", "/"))
+            raise CommandError(
+                f"{exc}\n"
+                f"Current working directory: {Path.cwd()}\n"
+                f"Expected local CSV path: {normalized_path}\n"
+                "If you want to import the default Lahman salary dataset, omit --source-url:\n"
+                "  python manage.py import_mlb_contract_salaries --no-create-players"
+            ) from exc
         self.stdout.write(
             self.style.SUCCESS(
                 "MLB salary import finished: "

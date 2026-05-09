@@ -117,8 +117,23 @@ def safe_print(message: str) -> None:
 
 
 def fetch_csv_rows(url: str, session: requests.Session | None = None) -> list[dict]:
+    """
+    說明:
+    讀取遠端 CSV URL 或本機 CSV 路徑。本機路徑支援 Windows 常見的反斜線寫法，
+    會在檔案不存在時再嘗試轉成 Linux/WSL 可用的斜線路徑。
+
+    執行方式:
+    fetch_csv_rows("https://example.com/file.csv")
+    fetch_csv_rows("data/mlb_salaries_2024.csv")
+    fetch_csv_rows("data\\mlb_salaries_2024.csv")
+    """
     if not re.match(r"^https?://", url, flags=re.IGNORECASE):
-        text = Path(url).read_text(encoding="utf-8-sig")
+        path = Path(url)
+        if not path.exists() and "\\" in url:
+            path = Path(url.replace("\\", "/"))
+        if not path.exists():
+            raise FileNotFoundError(f"CSV file not found: {path}")
+        text = path.read_text(encoding="utf-8-sig")
         return list(csv.DictReader(io.StringIO(text)))
 
     session = session or requests.Session()
