@@ -1,9 +1,26 @@
+"""
+MLB 國籍修復 crawler。
+
+用途：
+針對已存在 Player.reference_url、但 nationality 為 Unknown 的 MLB 球員，
+重新讀取 Baseball-Reference 球員頁並解析出生國家，更新 Nationality。
+
+主要執行方式：
+python manage.py repair_mlb_nationalities
+python manage.py repair_mlb_nationalities --limit 20
+python manage.py repair_mlb_nationalities --limit 20 --sleep 1.5
+
+注意：
+這支會連到 Baseball-Reference，可能受對方防爬限制影響。大量修復時請保留
+適當 sleep 秒數。
+"""
+
 import time
 import requests
 from bs4 import BeautifulSoup
 
-from baseball_data.models import Player, Nationality
-from baseball_data.crawler.fetch_mlb_players import parse_country, _extract_country_from_text
+from baseball_data.models import Player
+from baseball_data.crawler.fetch_mlb_players import get_or_create_nationality, parse_country
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0"
@@ -28,7 +45,7 @@ def repair_unknown_nationalities(limit: int | None = None, sleep_seconds: float 
     """
     qs = Player.objects.filter(
         nationality__name="Unknown",
-        referrence_url__isnull=False,
+        reference_url__isnull=False,
     ).order_by("id")
     print(f"Players to repair: {qs.count()}")
 
@@ -38,7 +55,7 @@ def repair_unknown_nationalities(limit: int | None = None, sleep_seconds: float 
     fixed = 0
 
     for player in qs:
-        url = player.referrence_url
+        url = player.reference_url
         if not url:
             print(f"Skip {player.id}: cannot build URL")
             continue
@@ -56,10 +73,7 @@ def repair_unknown_nationalities(limit: int | None = None, sleep_seconds: float 
                 print(f"Still unknown: {player}")
                 continue
 
-            nationality, _ = Nationality.objects.get_or_create(
-                name=country,
-                defaults={"code": country[:2].upper()},
-            )
+            nationality = get_or_create_nationality(country)
 
             player.nationality = nationality
             player.save(update_fields=["nationality"]) # 只更新 nationality 欄位
@@ -69,7 +83,7 @@ def repair_unknown_nationalities(limit: int | None = None, sleep_seconds: float 
 
             time.sleep(sleep_seconds)  # polite crawl
 
-            return fixed
-
         except Exception as e:
             print(f"Error fixing {player}: {e}")
+
+    return fixed
