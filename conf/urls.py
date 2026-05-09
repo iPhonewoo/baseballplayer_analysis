@@ -15,7 +15,9 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path
+from baseball_data.views import player_dashboard
 
 urlpatterns = [
+    path('', player_dashboard, name='player_dashboard'),
     path('admin/', admin.site.urls),
 ]

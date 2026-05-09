@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Baseball Player Dashboard</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --panel: #ffffff;
+      --text: #172033;
+      --muted: #657085;
+      --line: #dce3ee;
+      --accent: #0f766e;
+      --accent-dark: #115e59;
+      --warn: #b42318;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Arial, "Noto Sans TC", sans-serif;
+      line-height: 1.5;
+    }
+
+    main {
+      width: min(1180px, calc(100% - 32px));
+      margin: 32px auto;
+    }
+
+    h1 {
+      margin: 0 0 20px;
+      font-size: 28px;
+      letter-spacing: 0;
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 18px;
+      letter-spacing: 0;
+    }
+
+    .toolbar {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 18px;
+    }
+
+    .search-form {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px;
+    }
+
+    input[type="search"] {
+      width: 100%;
+      min-height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 0 12px;
+      font-size: 16px;
+      background: #fff;
+    }
+
+    button {
+      min-height: 44px;
+      border: 0;
+      border-radius: 6px;
+      padding: 0 16px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    button:hover {
+      background: var(--accent-dark);
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 18px;
+      margin-top: 16px;
+    }
+
+    .profile-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+
+    .metric {
+      border-left: 3px solid var(--accent);
+      padding-left: 10px;
+      min-width: 0;
+    }
+
+    .label {
+      color: var(--muted);
+      font-size: 12px;
+      text-transform: uppercase;
+    }
+
+    .value {
+      margin-top: 2px;
+      overflow-wrap: anywhere;
+      font-weight: 700;
+    }
+
+    .tables {
+      display: grid;
+      gap: 16px;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+
+    table {
+      width: 100%;
+      min-width: 760px;
+      border-collapse: collapse;
+      background: #fff;
+    }
+
+    th,
+    td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+      white-space: nowrap;
+    }
+
+    th {
+      background: #eef3f8;
+      color: #26364d;
+      font-size: 13px;
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .empty,
+    .error {
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .error {
+      color: var(--warn);
+      font-weight: 700;
+    }
+
+    .model-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 760px) {
+      main {
+        width: min(100% - 20px, 1180px);
+        margin: 18px auto;
+      }
+
+      .toolbar,
+      .search-form {
+        grid-template-columns: 1fr;
+      }
+
+      button {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Baseball Player Dashboard</h1>
+
+    <div class="toolbar">
+      <form class="search-form" method="get">
+        <input type="search" name="q" value="{{ query }}" placeholder="輸入球員姓名，例如 Shohei Ohtani">
+        <button type="submit">查詢球員</button>
+      </form>
+
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="train_salary_model">
+        <button type="submit">訓練薪資模型</button>
+      </form>
+    </div>
+
+    {% if model_result %}
+      <section class="panel">
+        <h2>模型訓練結果</h2>
+        <div class="model-grid">
+          <div class="metric"><div class="label">Rows</div><div class="value">{{ model_result.rows }}</div></div>
+          <div class="metric"><div class="label">Features</div><div class="value">{{ model_result.features }}</div></div>
+          <div class="metric"><div class="label">Train Rows</div><div class="value">{{ model_result.train_rows }}</div></div>
+          <div class="metric"><div class="label">Test Rows</div><div class="value">{{ model_result.test_rows }}</div></div>
+          <div class="metric"><div class="label">MAE</div><div class="value">{{ model_result.mae }}</div></div>
+          <div class="metric"><div class="label">RMSE</div><div class="value">{{ model_result.rmse }}</div></div>
+          <div class="metric"><div class="label">R2 Score</div><div class="value">{{ model_result.r2 }}</div></div>
+        </div>
+      </section>
+    {% elif model_error %}
+      <section class="panel">
+        <p class="error">{{ model_error }}</p>
+      </section>
+    {% endif %}
+
+    {% if player_context %}
+      <section class="panel">
+        <h2>球員資料</h2>
+        <div class="profile-grid">
+          {% for label, value in player_context.profile %}
+            <div class="metric">
+              <div class="label">{{ label }}</div>
+              <div class="value">{{ value }}</div>
+            </div>
+          {% endfor %}
+        </div>
+      </section>
+
+      <section class="panel tables">
+        {% include "baseball_data/stat_table.html" with title="打擊成績" table=player_context.batting_rows %}
+        {% include "baseball_data/stat_table.html" with title="投球成績" table=player_context.pitching_rows %}
+        {% include "baseball_data/stat_table.html" with title="守備成績" table=player_context.fielding_rows %}
+        {% include "baseball_data/stat_table.html" with title="薪資紀錄" table=player_context.salary_rows %}
+      </section>
+    {% elif query %}
+      <section class="panel">
+        <p class="empty">找不到符合「{{ query }}」的球員。</p>
+      </section>
+    {% endif %}
+  </main>
+</body>
+</html>

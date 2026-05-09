@@ -1,0 +1,27 @@
+<div>
+  <h2>{{ title }}</h2>
+  {% if table.rows %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            {% for header in table.headers %}
+              <th>{{ header }}</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in table.rows %}
+            <tr>
+              {% for value in row %}
+                <td>{{ value }}</td>
+              {% endfor %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">沒有資料。</p>
+  {% endif %}
+</div>
