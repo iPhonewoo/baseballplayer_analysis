@@ -1,3 +1,17 @@
+"""
+早期示範用球員匯入程式。
+
+用途：
+使用 FAKE_PLAYERS 建立少量測試用 Player、Nationality。這不是正式爬蟲，
+不會連到外部資料源，也不會匯入成績或薪資。
+
+建議：
+正式資料請改用 CPBL/MLB 專用匯入命令。
+
+測試執行方式：
+python manage.py shell -c "from baseball_data.crawler.fetch_players import fetch_players; fetch_players()"
+"""
+
 # import requests
 
 from baseball_data.models import Nationality, Player, Team

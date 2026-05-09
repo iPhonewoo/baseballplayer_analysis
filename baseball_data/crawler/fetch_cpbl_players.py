@@ -1,3 +1,21 @@
+"""
+CPBL 球員名單與成績匯入 crawler。
+
+用途：
+抓取中華職棒各隊球員名單，建立或更新 Team、Player、Nationality。
+加上 `--with-stats` 時，會再抓取打擊、投球、守備 API，寫入
+BattingStat、PitchingStat、FieldingStat。
+
+主要執行方式：
+python manage.py import_cpbl_players
+python manage.py import_cpbl_players --team 台鋼雄鷹
+python manage.py import_cpbl_players --team 台鋼雄鷹 --with-stats --sleep 0.5
+python manage.py import_cpbl_players --team 台鋼雄鷹 --with-stats --kind-code A
+
+開發測試：
+python manage.py shell -c "from baseball_data.crawler.fetch_cpbl_players import fetch_team_players, CPBL_TEAM_URLS; print(fetch_team_players('台鋼雄鷹', CPBL_TEAM_URLS['台鋼雄鷹'])[:3])"
+"""
+
 import time
 import sys
 import json
