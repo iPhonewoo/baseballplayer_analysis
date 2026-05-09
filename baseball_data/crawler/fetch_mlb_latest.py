@@ -2,14 +2,14 @@
 MLB latest data crawler.
 
 說明:
-從 MLB Stats API 匯入最新年度打擊、投球、守備成績，並從 Spotrac MLB
-salary rankings 匯入最新合約平均年薪或年度 base salary。
+從 MLB Stats API 匯入 2000~2026 等年度區間的打擊、投球、守備成績，並從
+Spotrac MLB salary rankings 匯入同年度區間的合約平均年薪或年度 base salary。
 
 執行方式:
-python manage.py import_mlb_latest_stats --season 2026
-python manage.py import_mlb_latest_stats --season 2026 --stat batting --limit 100
-python manage.py import_mlb_latest_contract_salaries --season 2026
-python manage.py import_mlb_latest_contract_salaries --season 2026 --salary-kind aav --limit 100
+python manage.py import_mlb_latest_stats --start-year 2000 --end-year 2026
+python manage.py import_mlb_latest_stats --season 2026 --stat-type batting --limit 100
+python manage.py import_mlb_latest_contract_salaries --start-year 2000 --end-year 2026 --salary-kind aav
+python manage.py import_mlb_latest_contract_salaries --season 2026 --salary-kind base --limit 100
 """
 
 from __future__ import annotations
@@ -102,6 +102,120 @@ TEAM_ABBR_NAMES = {
 
 def current_mlb_season() -> int:
     return date.today().year
+
+
+def resolve_seasons(
+    *,
+    season: int | None = None,
+    start_year: int | None = None,
+    end_year: int | None = None,
+) -> list[int]:
+    if start_year is None and end_year is None:
+        return [season or current_mlb_season()]
+
+    if start_year is None:
+        start = season or end_year or current_mlb_season()
+    else:
+        start = start_year
+
+    if end_year is None:
+        end = season or current_mlb_season()
+    else:
+        end = end_year
+
+    if start > end:
+        raise ValueError(f"start year {start} cannot be greater than end year {end}")
+
+    return list(range(start, end + 1))
+
+
+def empty_latest_stats_summary() -> dict[str, dict[str, int]]:
+    return {
+        stat_type: {
+            "rows": 0,
+            "created": 0,
+            "updated": 0,
+            "players_created": 0,
+            "skipped": 0,
+        }
+        for stat_type in STAT_TYPES
+    }
+
+
+def merge_latest_stats_summary(
+    target: dict[str, dict[str, int]],
+    source: dict[str, dict[str, int]],
+) -> None:
+    for stat_type in STAT_TYPES:
+        source_item = source.get(stat_type, {})
+        target_item = target.setdefault(
+            stat_type,
+            {
+                "rows": 0,
+                "created": 0,
+                "updated": 0,
+                "players_created": 0,
+                "skipped": 0,
+            },
+        )
+        for key in ("rows", "created", "updated", "players_created", "skipped"):
+            target_item[key] += source_item.get(key, 0)
+
+
+def empty_latest_contract_summary() -> dict[str, int]:
+    return {
+        "rows": 0,
+        "created": 0,
+        "updated": 0,
+        "players_created": 0,
+        "skipped": 0,
+    }
+
+
+def merge_latest_contract_summary(
+    target: dict[str, int],
+    source: dict[str, int],
+) -> None:
+    for key in ("rows", "created", "updated", "players_created", "skipped"):
+        target[key] += source.get(key, 0)
+
+
+def import_mlb_latest_stats_range(
+    *,
+    season: int | None = None,
+    start_year: int | None = None,
+    end_year: int | None = None,
+    stat_types: Sequence[str] | None = None,
+    limit: int | None = None,
+    create_missing_players: bool = True,
+) -> dict[str, object]:
+    """
+    說明:
+    依年度區間匯入 MLB Stats API 的球員成績。若沒有傳入 start_year/end_year，
+    會維持原本單一 season 的行為。limit 會套用在每個年度、每個 stat type。
+
+    執行方式:
+    python manage.py import_mlb_latest_stats --start-year 2000 --end-year 2026
+    python manage.py import_mlb_latest_stats --season 2026 --stat-type batting
+    """
+    seasons = resolve_seasons(
+        season=season,
+        start_year=start_year,
+        end_year=end_year,
+    )
+    summary = empty_latest_stats_summary()
+    summary["seasons"] = seasons
+
+    for selected_season in seasons:
+        season_summary = import_mlb_latest_stats(
+            season=selected_season,
+            stat_types=stat_types,
+            limit=limit,
+            create_missing_players=create_missing_players,
+        )
+        merge_latest_stats_summary(summary, season_summary)
+
+    return summary
 
 
 def import_mlb_latest_stats(
@@ -335,6 +449,49 @@ def import_mlb_api_fielding_stats(
         )
         summary["rows"] += 1
         summary["created" if created else "updated"] += 1
+    return summary
+
+
+def import_mlb_latest_contract_salaries_range(
+    *,
+    season: int | None = None,
+    start_year: int | None = None,
+    end_year: int | None = None,
+    salary_kind: str = "aav",
+    source_url: str | None = None,
+    limit: int | None = None,
+    create_missing_players: bool = True,
+) -> dict[str, object]:
+    """
+    說明:
+    依年度區間匯入 Spotrac MLB salary rankings。salary_kind='aav' 代表合約平均年薪，
+    更符合「合約年薪」作為模型因變數的需求。source_url 僅適合單一年份匯入。
+
+    執行方式:
+    python manage.py import_mlb_latest_contract_salaries --start-year 2000 --end-year 2026 --salary-kind aav
+    python manage.py import_mlb_latest_contract_salaries --season 2026 --salary-kind base
+    """
+    seasons = resolve_seasons(
+        season=season,
+        start_year=start_year,
+        end_year=end_year,
+    )
+    if source_url and len(seasons) != 1:
+        raise ValueError("source_url can only be used with a single season import")
+
+    summary = empty_latest_contract_summary()
+    summary["seasons"] = seasons
+
+    for selected_season in seasons:
+        season_summary = import_mlb_latest_contract_salaries(
+            season=selected_season,
+            salary_kind=salary_kind,
+            source_url=source_url,
+            limit=limit,
+            create_missing_players=create_missing_players,
+        )
+        merge_latest_contract_summary(summary, season_summary)
+
     return summary
 
 
