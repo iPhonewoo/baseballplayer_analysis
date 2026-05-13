@@ -14,6 +14,7 @@
       --accent: #0f766e;
       --accent-dark: #115e59;
       --warn: #b42318;
+      --soft: #eef3f8;
     }
 
     * {
@@ -45,9 +46,15 @@
       letter-spacing: 0;
     }
 
+    h3 {
+      margin: 18px 0 10px;
+      font-size: 15px;
+      letter-spacing: 0;
+    }
+
     .toolbar {
       display: grid;
-      grid-template-columns: 1fr auto;
+      grid-template-columns: 1fr;
       gap: 12px;
       align-items: center;
       margin-bottom: 18px;
@@ -59,7 +66,9 @@
       gap: 10px;
     }
 
-    input[type="search"] {
+    input[type="search"],
+    input[type="number"],
+    textarea {
       width: 100%;
       min-height: 44px;
       border: 1px solid var(--line);
@@ -67,6 +76,13 @@
       padding: 0 12px;
       font-size: 16px;
       background: #fff;
+      color: var(--text);
+    }
+
+    textarea {
+      min-height: 92px;
+      padding: 10px 12px;
+      resize: vertical;
     }
 
     button {
@@ -93,10 +109,67 @@
       margin-top: 16px;
     }
 
-    .profile-grid {
+    .profile-grid,
+    .form-grid,
+    .model-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
       gap: 12px;
+    }
+
+    .form-field {
+      min-width: 0;
+    }
+
+    .form-field label,
+    .feature-group legend {
+      display: block;
+      margin-bottom: 6px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .wide-field {
+      grid-column: 1 / -1;
+    }
+
+    .feature-groups {
+      display: grid;
+      gap: 12px;
+      margin: 4px 0 16px;
+    }
+
+    .feature-group {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px;
+      min-width: 0;
+    }
+
+    .checkbox-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px 12px;
+    }
+
+    .check-option {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      min-height: 30px;
+      color: var(--text);
+      font-size: 14px;
+    }
+
+    .check-option input {
+      flex: 0 0 auto;
+    }
+
+    .subtle {
+      color: var(--muted);
+      font-size: 13px;
     }
 
     .metric {
@@ -115,6 +188,23 @@
       margin-top: 2px;
       overflow-wrap: anywhere;
       font-weight: 700;
+    }
+
+    .feature-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 12px 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .feature-list li {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 5px 9px;
+      background: var(--soft);
+      font-size: 13px;
     }
 
     .tables {
@@ -145,7 +235,7 @@
     }
 
     th {
-      background: #eef3f8;
+      background: var(--soft);
       color: #26364d;
       font-size: 13px;
     }
@@ -165,19 +255,12 @@
       font-weight: 700;
     }
 
-    .model-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-      gap: 12px;
-    }
-
     @media (max-width: 760px) {
       main {
         width: min(100% - 20px, 1180px);
         margin: 18px auto;
       }
 
-      .toolbar,
       .search-form {
         grid-template-columns: 1fr;
       }
@@ -197,13 +280,61 @@
         <input type="search" name="q" value="{{ query }}" placeholder="輸入球員姓名，例如 Shohei Ohtani">
         <button type="submit">查詢球員</button>
       </form>
+    </div>
 
-      <form method="post">
+    <section class="panel">
+      <h2>薪資模型訓練設定</h2>
+      <form class="model-form" method="post">
         {% csrf_token %}
         <input type="hidden" name="action" value="train_salary_model">
+
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="feature-start-year">自變數起始年</label>
+            <input id="feature-start-year" type="number" name="feature_start_year" min="1900" max="2100" value="{{ model_form.feature_start_year }}">
+          </div>
+          <div class="form-field">
+            <label for="feature-end-year">自變數結束年</label>
+            <input id="feature-end-year" type="number" name="feature_end_year" min="1900" max="2100" value="{{ model_form.feature_end_year }}">
+          </div>
+          <div class="form-field">
+            <label for="target-end-year">薪資結束年</label>
+            <input id="target-end-year" type="number" name="target_end_year" min="1900" max="2100" value="{{ model_form.target_end_year }}" placeholder="留空代表之後全部">
+          </div>
+          <div class="form-field">
+            <label for="test-size">測試集比例</label>
+            <input id="test-size" type="number" name="test_size" min="0.05" max="0.8" step="0.05" value="{{ model_form.test_size }}">
+          </div>
+          <div class="form-field">
+            <label for="n-estimators">決策樹數量</label>
+            <input id="n-estimators" type="number" name="n_estimators" min="10" max="1000" step="10" value="{{ model_form.n_estimators }}">
+          </div>
+          <div class="form-field wide-field">
+            <label for="player-filter">球員名單</label>
+            <textarea id="player-filter" name="player_filter" placeholder="可輸入多位球員，以逗號或換行分隔；留空代表全部球員">{{ model_form.player_filter }}</textarea>
+          </div>
+        </div>
+
+        <h3>自變數</h3>
+        <div class="feature-groups">
+          {% for group in model_form.feature_groups %}
+            <fieldset class="feature-group">
+              <legend>{{ group.label }}</legend>
+              <div class="checkbox-grid">
+                {% for field in group.fields %}
+                  <label class="check-option">
+                    <input type="checkbox" name="feature" value="{{ field.key }}" {% if field.checked %}checked{% endif %}>
+                    <span>{{ field.label }}（{{ field.aggregation_label }}）</span>
+                  </label>
+                {% endfor %}
+              </div>
+            </fieldset>
+          {% endfor %}
+        </div>
+
         <button type="submit">訓練薪資模型</button>
       </form>
-    </div>
+    </section>
 
     {% if model_result %}
       <section class="panel">
@@ -213,10 +344,25 @@
           <div class="metric"><div class="label">Features</div><div class="value">{{ model_result.features }}</div></div>
           <div class="metric"><div class="label">Train Rows</div><div class="value">{{ model_result.train_rows }}</div></div>
           <div class="metric"><div class="label">Test Rows</div><div class="value">{{ model_result.test_rows }}</div></div>
+          <div class="metric"><div class="label">Feature Years</div><div class="value">{{ model_result.feature_years }}</div></div>
+          <div class="metric"><div class="label">Salary Years</div><div class="value">{{ model_result.target_years }}</div></div>
+          <div class="metric"><div class="label">Players</div><div class="value">{{ model_result.player_scope }}</div></div>
           <div class="metric"><div class="label">MAE</div><div class="value">{{ model_result.mae }}</div></div>
           <div class="metric"><div class="label">RMSE</div><div class="value">{{ model_result.rmse }}</div></div>
           <div class="metric"><div class="label">R2 Score</div><div class="value">{{ model_result.r2 }}</div></div>
         </div>
+
+        <ul class="feature-list">
+          {% for feature in model_result.selected_features %}
+            <li>{{ feature }}</li>
+          {% endfor %}
+        </ul>
+
+        {% if model_result.preview.rows %}
+          <div class="tables" style="margin-top: 16px;">
+            {% include "baseball_data/stat_table.html" with title="訓練資料預覽" table=model_result.preview %}
+          </div>
+        {% endif %}
       </section>
     {% elif model_error %}
       <section class="panel">
