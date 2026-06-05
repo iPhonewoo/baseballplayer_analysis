@@ -1,3 +1,24 @@
+"""
+Django command：匯入 CPBL 球員與年度成績。
+
+用途：
+- 呼叫 baseball_data.crawler.fetch_cpbl_players 的 CPBL 官網爬蟲。
+- 可匯入全部球隊或指定球隊。
+- 搭配 --with-stats 時會同步寫入打擊、投球與守備年度成績。
+
+常用操作：
+- 匯入全部 CPBL 球員：
+  python manage.py import_cpbl_players
+- 匯入指定球隊：
+  python manage.py import_cpbl_players --team 中信兄弟
+- 匯入指定球隊與成績：
+  python manage.py import_cpbl_players --team 中信兄弟 --with-stats --sleep 1.0
+
+注意：
+- --kind-code 預設 A，代表一軍例行賽。
+- 大量匯入時建議提高 --sleep。
+"""
+
 from django.core.management.base import BaseCommand, CommandError
 
 from baseball_data.crawler.fetch_cpbl_players import CPBL_TEAM_URLS, import_cpbl_players
