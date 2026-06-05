@@ -68,6 +68,18 @@ class BattingStat(models.Model):
         help_text="Derived field: total_bases / at_bat", 
         default=0.000
     )
+    ops_plus = models.IntegerField(
+        default=0,
+        help_text="OPS+ where 100 is league average and higher is better",
+    )
+    war = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=0.00,
+        help_text="WAR for the batting season when provided by the data source",
+    )
     raw_data = models.JSONField(default=dict, blank=True)
 
     class Meta:

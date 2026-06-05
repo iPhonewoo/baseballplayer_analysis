@@ -15,9 +15,11 @@ class Player(models.Model):
         ('2B', 'Second Base'),
         ('3B', 'Third Base'),
         ('SS', 'Shortstop'),
+        ('IF', 'Infielder'),
         ('LF', 'Left Field'),
         ('CF', 'Center Field'),
         ('RF', 'Right Field'),
+        ('OF', 'Outfielder'),
         ('DH', 'Designated Hitter'),
     ]
 
@@ -38,14 +40,18 @@ class Player(models.Model):
         blank=True,
         related_name="players"
     )
-    birth_date = models.DateField(null=True, blank=True)
+    birth_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Used to calculate signing-year age for salary model features",
+    )
 
     reference_url = models.URLField(
         max_length=255,
         unique=True,
         null=True,
         blank=True,
-        help_text="Baseball-Reference player page URL",
+        help_text="Source identifier or player data URL",
     )
 
     league = models.CharField(max_length=10, choices=LEAGUE_CHOICES, default='NONE')
