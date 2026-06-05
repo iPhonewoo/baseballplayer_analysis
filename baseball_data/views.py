@@ -1,3 +1,352 @@
-from django.shortcuts import render
+import json
 
-# Create your views here.
+from django.db.models import Count, Q
+from django.http import JsonResponse
+from django.shortcuts import render
+from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.http import require_GET, require_POST
+
+from baseball_data.ml.training import get_feature_options, train_salary_model
+from baseball_data.models import BattingStat, ContractSalary, PitchingStat, Player, Team
+
+
+@ensure_csrf_cookie
+def training_dashboard(request):
+    """
+    功能：顯示合約薪資模型訓練頁。
+    目的：讓使用者選球員、選 feature，並執行隨機森林訓練。
+    """
+    return render(request, "baseball_data/training_dashboard.html")
+
+
+@require_GET
+def feature_options_api(request):
+    """
+    功能：回傳投手或野手可訓練 feature。
+    目的：前端切換角色時動態更新 feature 勾選清單。
+    """
+    role = request.GET.get("role", "hitter")
+    if role not in {"hitter", "pitcher"}:
+        return JsonResponse({"error": "role must be hitter or pitcher"}, status=400)
+    return JsonResponse({"features": get_feature_options(role)})
+
+
+@require_GET
+def contract_players_api(request):
+    """
+    功能：回傳已有合約資料的 MLB 球員。
+    目的：支援下拉/關鍵字選取訓練樣本。
+    """
+    role = request.GET.get("role", "hitter")
+    query = request.GET.get("q", "").strip()
+    try:
+        start_year = int(request.GET.get("start_year") or 2010)
+        end_year = int(request.GET.get("end_year") or 2026)
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "start_year and end_year must be numbers"}, status=400)
+
+    if role not in {"hitter", "pitcher"}:
+        return JsonResponse({"error": "role must be hitter or pitcher"}, status=400)
+    if start_year > end_year:
+        return JsonResponse({"error": "start_year must be earlier than or equal to end_year"}, status=400)
+
+    players = Player.objects.filter(
+        league="MLB",
+        contract_salaries__isnull=False,
+        contract_salaries__signing_year__gte=start_year,
+        contract_salaries__signing_year__lte=end_year,
+    ).annotate(
+        contract_count=Count(
+            "contract_salaries",
+            filter=Q(
+                contract_salaries__signing_year__gte=start_year,
+                contract_salaries__signing_year__lte=end_year,
+            ),
+            distinct=True,
+        )
+    ).distinct()
+
+    if role == "pitcher":
+        players = players.filter(position="P")
+    else:
+        players = players.exclude(position="P")
+
+    if query:
+        players = players.filter(
+            Q(first_name__icontains=query)
+            | Q(last_name__icontains=query)
+            | Q(team__name__icontains=query)
+        )
+
+    data = [
+        {
+            "id": player.id,
+            "name": str(player),
+            "position": player.position,
+            "team": player.team.name if player.team else "",
+            "contract_count": player.contract_count,
+        }
+        for player in players.order_by("last_name", "first_name")[:100]
+    ]
+    return JsonResponse({"players": data})
+
+
+@require_GET
+def player_filter_options_api(request):
+    """
+    功能：回傳球員查詢頁可用的球隊與守位選項。
+    目的：讓前端可依球隊、守位篩選 MLB 球員。
+    """
+    teams = [
+        {"id": team.id, "name": team.name}
+        for team in Team.objects.filter(players__league="MLB").distinct().order_by("name")
+    ]
+    position_labels = dict(Player.POSITION_CHOICES)
+    positions = [
+        {"value": position, "label": position_labels.get(position, position)}
+        for position in Player.objects.filter(league="MLB")
+        .exclude(position="")
+        .values_list("position", flat=True)
+        .distinct()
+        .order_by("position")
+    ]
+    return JsonResponse({"teams": teams, "positions": positions})
+
+
+@require_GET
+def player_search_api(request):
+    """
+    功能：依球隊、守位與關鍵字搜尋 MLB 球員。
+    目的：提供球員成績查詢頁的可選球員名單。
+    """
+    query = request.GET.get("q", "").strip()
+    team_id = request.GET.get("team_id", "").strip()
+    position = request.GET.get("position", "").strip()
+
+    players = Player.objects.filter(league="MLB").select_related("team").annotate(
+        contract_count=Count("contract_salaries", distinct=True),
+        batting_count=Count("batting_stats", distinct=True),
+        pitching_count=Count("pitching_stats", distinct=True),
+    )
+    if team_id.isdigit():
+        players = players.filter(team_id=int(team_id))
+    if position:
+        players = players.filter(position=position)
+    if query:
+        players = players.filter(
+            Q(first_name__icontains=query)
+            | Q(last_name__icontains=query)
+            | Q(team__name__icontains=query)
+        )
+
+    data = [
+        {
+            "id": player.id,
+            "name": str(player),
+            "position": player.position,
+            "team": player.team.name if player.team else "",
+            "contract_count": player.contract_count,
+            "stat_count": player.pitching_count if player.position == "P" else player.batting_count,
+        }
+        for player in players.order_by("last_name", "first_name")[:100]
+    ]
+    return JsonResponse({"players": data})
+
+
+def _request_player_ids(request) -> list[int]:
+    raw_ids = request.GET.getlist("player_ids")
+    if not raw_ids and request.GET.get("player_ids"):
+        raw_ids = request.GET.get("player_ids", "").split(",")
+    return [int(value) for value in raw_ids if str(value).isdigit()]
+
+
+def _batting_row(stat: BattingStat) -> dict:
+    return {
+        "season": stat.season,
+        "team": stat.team_name or stat.team_no,
+        "games": stat.games,
+        "plate_appearances": stat.plate_appearances,
+        "avg": float(stat.avg or 0),
+        "obp": float(stat.obp or 0),
+        "slg": float(stat.slg or 0),
+        "ops": float(stat.ops or 0),
+        "ops_plus": stat.ops_plus,
+        "war": float(stat.war or 0),
+        "hrs": stat.hrs,
+        "rbi": stat.rbi,
+        "stolen_bases": stat.stolen_bases,
+    }
+
+
+def _pitching_row(stat: PitchingStat) -> dict:
+    return {
+        "season": stat.season,
+        "team": stat.team_name or stat.team_no,
+        "games": stat.games,
+        "starts": stat.starts,
+        "innings_pitched": float(stat.innings_pitched or 0),
+        "wins": stat.wins,
+        "loses": stat.loses,
+        "saves": stat.saves,
+        "era": float(stat.era or 0),
+        "era_plus": stat.era_plus,
+        "whip": float(stat.whip or 0),
+        "war": float(stat.war or 0),
+        "k": stat.k,
+    }
+
+
+def _money(value) -> float | None:
+    return float(value) if value is not None else None
+
+
+def _contract_row(contract: ContractSalary) -> dict:
+    return {
+        "season": contract.season,
+        "signing_year": contract.signing_year,
+        "contract_start_year": contract.contract_start_year,
+        "contract_end_year": contract.contract_end_year,
+        "team": contract.team.name if contract.team else "",
+        "salary": _money(contract.salary),
+        "total_value": _money(contract.total_value),
+        "contract_years": contract.contract_years,
+        "annual_average_value": _money(contract.annual_average_value),
+        "currency": contract.currency,
+        "contract_type": contract.contract_type,
+        "source_url": contract.source_url,
+    }
+
+
+def _stats_queryset(player: Player, role: str, start_year: int | None = None, end_year: int | None = None):
+    model = PitchingStat if role == "pitcher" else BattingStat
+    queryset = model.objects.filter(player=player)
+    if start_year is not None:
+        queryset = queryset.filter(season__gte=start_year)
+    if end_year is not None:
+        queryset = queryset.filter(season__lte=end_year)
+    return queryset.order_by("-season", "team_no")
+
+
+def _stats_rows(player: Player, role: str, start_year: int | None = None, end_year: int | None = None, limit: int | None = None):
+    serializer = _pitching_row if role == "pitcher" else _batting_row
+    queryset = _stats_queryset(player, role, start_year=start_year, end_year=end_year)
+    if limit:
+        queryset = queryset[:limit]
+    return [serializer(stat) for stat in queryset]
+
+
+def _training_stat_windows(player: Player, role: str, start_year: int, end_year: int) -> list[dict]:
+    windows = []
+    contracts = ContractSalary.objects.filter(
+        player=player,
+        signing_year__gte=start_year,
+        signing_year__lte=end_year,
+    ).select_related("team").order_by("-signing_year", "-season")
+
+    for contract in contracts:
+        if not contract.signing_year:
+            continue
+        history_start = contract.signing_year - 5
+        history_end = contract.signing_year - 1
+        windows.append(
+            {
+                "contract": _contract_row(contract),
+                "history_start": history_start,
+                "history_end": history_end,
+                "stats": _stats_rows(player, role, start_year=history_start, end_year=history_end),
+            }
+        )
+    return windows
+
+
+@require_GET
+def player_stats_api(request):
+    """
+    功能：回傳已選球員的年度成績表。
+    目的：前端在訓練前先讓使用者檢視樣本球員的成績資料。
+    """
+    mode = request.GET.get("mode", "query")
+    role = request.GET.get("role", "hitter")
+    player_ids = _request_player_ids(request)
+    try:
+        start_year = int(request.GET.get("start_year") or 2010)
+        end_year = int(request.GET.get("end_year") or 2026)
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "start_year and end_year must be numbers"}, status=400)
+
+    if mode not in {"query", "training"}:
+        return JsonResponse({"error": "mode must be query or training"}, status=400)
+    if role not in {"hitter", "pitcher"}:
+        return JsonResponse({"error": "role must be hitter or pitcher"}, status=400)
+    if start_year > end_year:
+        return JsonResponse({"error": "start_year must be earlier than or equal to end_year"}, status=400)
+    if not player_ids:
+        return JsonResponse({"players": []})
+
+    players = Player.objects.filter(id__in=player_ids, league="MLB").select_related("team")
+    if role == "pitcher":
+        players = players.filter(position="P")
+    else:
+        players = players.exclude(position="P")
+
+    data = []
+    for player in players.order_by("last_name", "first_name"):
+        player_data = {
+            "id": player.id,
+            "name": str(player),
+            "position": player.position,
+            "team": player.team.name if player.team else "",
+        }
+        if mode == "training":
+            player_data["stat_windows"] = _training_stat_windows(player, role, start_year, end_year)
+        else:
+            player_data["stats"] = _stats_rows(player, role, limit=12)
+            player_data["contracts"] = [
+                _contract_row(contract)
+                for contract in ContractSalary.objects.filter(player=player)
+                .select_related("team")
+                .order_by("-signing_year", "-season")[:12]
+            ]
+        data.append(player_data)
+    return JsonResponse({"players": data})
+
+
+@require_POST
+def train_salary_model_api(request):
+    """
+    功能：執行隨機森林合約薪資模型訓練。
+    目的：以前端送出的 role、players、features 建立訓練結果 JSON。
+    """
+    try:
+        payload = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({"error": "Invalid JSON payload"}, status=400)
+
+    role = payload.get("role", "hitter")
+    player_ids = [int(value) for value in payload.get("player_ids", []) if str(value).isdigit()]
+    features = [str(value) for value in payload.get("features", [])]
+    try:
+        start_year = int(payload.get("start_year") or 2010)
+        end_year = int(payload.get("end_year") or 2026)
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "start_year and end_year must be numbers"}, status=400)
+
+    if role not in {"hitter", "pitcher"}:
+        return JsonResponse({"error": "role must be hitter or pitcher"}, status=400)
+    if not player_ids:
+        return JsonResponse({"error": "請至少選擇一位已有合約的球員"}, status=400)
+    if start_year > end_year:
+        return JsonResponse({"error": "start_year must be earlier than or equal to end_year"}, status=400)
+
+    try:
+        result = train_salary_model(
+            role=role,
+            player_ids=player_ids,
+            selected_features=features,
+            start_year=start_year,
+            end_year=end_year,
+        )
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+
+    return JsonResponse(result)

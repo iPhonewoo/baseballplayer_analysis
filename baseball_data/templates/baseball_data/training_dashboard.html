@@ -1,0 +1,1295 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MLB 合約薪資模型訓練</title>
+  <style>
+    :root {
+      --bg: #f5f7fa;
+      --surface: #ffffff;
+      --surface-2: #eef3f8;
+      --border: #d7dee8;
+      --text: #17202a;
+      --muted: #5d6b7a;
+      --primary: #256f78;
+      --primary-dark: #174e55;
+      --accent: #b45f2a;
+      --good: #1d7a4d;
+      --warn: #a15c00;
+      --bad: #b3261e;
+      --shadow: 0 10px 25px rgba(21, 32, 43, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.5;
+    }
+
+    main {
+      width: min(1280px, calc(100% - 32px));
+      margin: 24px auto 48px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 24px;
+      line-height: 1.2;
+    }
+
+    .subtle {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 360px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+    }
+
+    .panel-header {
+      padding: 16px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-header h2 {
+      margin: 0;
+      font-size: 17px;
+    }
+
+    .panel-body {
+      padding: 16px 18px;
+    }
+
+    .control-group {
+      display: grid;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+
+    label {
+      font-size: 13px;
+      font-weight: 650;
+      color: #24313f;
+    }
+
+    input,
+    select,
+    button {
+      font: inherit;
+    }
+
+    input[type="search"],
+    input[type="number"],
+    select {
+      width: 100%;
+      min-height: 40px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: #fff;
+      color: var(--text);
+    }
+
+    .segmented {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .segmented button {
+      min-height: 40px;
+      border: 0;
+      background: #fff;
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 650;
+    }
+
+    .segmented button + button {
+      border-left: 1px solid var(--border);
+    }
+
+    .segmented button.active {
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .page-tabs {
+      display: inline-grid;
+      grid-template-columns: 1fr 1fr;
+      min-width: min(420px, 100%);
+      margin-bottom: 16px;
+    }
+
+    .layout.page-view {
+      display: none;
+    }
+
+    .layout.page-view.is-active {
+      display: grid;
+    }
+
+    .year-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .player-list,
+    .feature-list {
+      display: grid;
+      gap: 8px;
+      max-height: 300px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      background: #fbfcfd;
+    }
+
+    .query-list {
+      max-height: 520px;
+    }
+
+    .option-row {
+      display: grid;
+      grid-template-columns: 18px minmax(0, 1fr);
+      gap: 8px;
+      align-items: start;
+      padding: 8px;
+      border-radius: 6px;
+    }
+
+    .option-row:hover {
+      background: var(--surface-2);
+    }
+
+    .option-title {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 650;
+      font-size: 14px;
+    }
+
+    .option-meta {
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 2px;
+    }
+
+    .selected-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-height: 28px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 8px;
+      font-size: 12px;
+      background: #fff;
+    }
+
+    .pill button {
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+      color: var(--muted);
+      padding: 0;
+      line-height: 1;
+    }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .list-actions {
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+
+    .primary-btn,
+    .secondary-btn {
+      min-height: 40px;
+      border-radius: 6px;
+      padding: 8px 14px;
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    .primary-btn {
+      border: 1px solid var(--primary-dark);
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .primary-btn:disabled {
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+
+    .secondary-btn {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+    }
+
+    .message {
+      margin-top: 12px;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 14px;
+      display: none;
+    }
+
+    .message.error {
+      display: block;
+      color: var(--bad);
+      background: #fff0ee;
+      border: 1px solid #ffc9c2;
+    }
+
+    .message.info {
+      display: block;
+      color: var(--primary-dark);
+      background: #eef8fa;
+      border: 1px solid #b9dce1;
+    }
+
+    .result-grid {
+      display: grid;
+      gap: 16px;
+    }
+
+    .summary-band {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .stat-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      min-height: 74px;
+    }
+
+    .stat-box strong {
+      display: block;
+      font-size: 22px;
+      line-height: 1.2;
+    }
+
+    .stat-box span {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    th,
+    td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+      font-size: 14px;
+    }
+
+    th {
+      background: #f0f4f8;
+      color: #263544;
+      font-size: 12px;
+      text-transform: uppercase;
+    }
+
+    .metric-note {
+      display: block;
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: none;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .quality {
+      display: inline-block;
+      min-width: 72px;
+      border-radius: 999px;
+      padding: 3px 8px;
+      font-size: 12px;
+      font-weight: 700;
+      text-align: center;
+      border: 1px solid var(--border);
+    }
+
+    .quality.good {
+      color: var(--good);
+      background: #edf9f2;
+      border-color: #b8e0c8;
+    }
+
+    .quality.warn {
+      color: var(--warn);
+      background: #fff5e6;
+      border-color: #ffdca8;
+    }
+
+    .quality.bad {
+      color: var(--bad);
+      background: #fff0ee;
+      border-color: #ffc9c2;
+    }
+
+    .section-title {
+      margin: 0 0 10px;
+      font-size: 16px;
+    }
+
+    .table-scroll {
+      overflow-x: auto;
+    }
+
+    .detail-block + .detail-block {
+      margin-top: 18px;
+    }
+
+    .pager {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fbfcfd;
+    }
+
+    .pager-controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .advice-list {
+      margin: 0;
+      padding-left: 18px;
+    }
+
+    .advice-list li + li {
+      margin-top: 6px;
+    }
+
+    @media (max-width: 920px) {
+      main {
+        width: min(100% - 20px, 720px);
+      }
+
+      .layout,
+      .summary-band {
+        grid-template-columns: 1fr;
+      }
+
+      .topbar {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="topbar">
+      <div>
+        <h1>MLB 合約薪資模型訓練</h1>
+        <div class="subtle">以前五年球員成績訓練隨機森林，預測合約總值、年限與年均值。</div>
+      </div>
+      <div class="subtle">資料年份：2010-2026</div>
+    </div>
+
+    <div class="segmented page-tabs" role="tablist" aria-label="頁面">
+      <button id="trainingTabBtn" class="active" type="button" aria-selected="true">訓練模型</button>
+      <button id="queryTabBtn" type="button" aria-selected="false">球員成績查詢</button>
+    </div>
+
+    <div id="trainingPage" class="layout page-view is-active">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>訓練設定</h2>
+        </div>
+        <div class="panel-body">
+          <div class="control-group">
+            <label>球員類型</label>
+            <div class="segmented" role="tablist" aria-label="球員類型">
+              <button id="hitterBtn" class="active" type="button">野手</button>
+              <button id="pitcherBtn" type="button">投手</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <label for="playerSearch">已有合約球員</label>
+            <input id="playerSearch" type="search" placeholder="輸入球員姓名或球隊關鍵字">
+            <div id="playerList" class="player-list" aria-live="polite"></div>
+            <div class="list-actions">
+              <button id="selectAllBtn" class="secondary-btn" type="button">全選目前名單</button>
+              <button id="clearPlayersBtn" class="secondary-btn" type="button">清除球員選擇</button>
+            </div>
+            <div id="selectedPlayers" class="selected-strip"></div>
+          </div>
+
+          <div class="control-group">
+            <label>訓練 feature</label>
+            <div id="featureList" class="feature-list"></div>
+            <div class="list-actions">
+              <button id="selectAllFeaturesBtn" class="secondary-btn" type="button">全選 feature</button>
+              <button id="clearFeaturesBtn" class="secondary-btn" type="button">清除 feature</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <label>簽約年份範圍</label>
+            <div class="year-row">
+              <input id="startYear" type="number" min="1900" max="2100" value="2010">
+              <input id="endYear" type="number" min="1900" max="2100" value="2026">
+            </div>
+          </div>
+
+          <div class="actions">
+            <button id="trainBtn" class="primary-btn" type="button">訓練模型</button>
+            <button id="clearBtn" class="secondary-btn" type="button">清除選取</button>
+          </div>
+          <div id="message" class="message"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>訓練結果</h2>
+        </div>
+        <div class="panel-body">
+          <div id="emptyState" class="message info">選擇球員與 feature 後開始訓練。</div>
+          <div id="statsPreview" class="result-grid" hidden></div>
+          <div id="results" class="result-grid" hidden></div>
+        </div>
+      </section>
+    </div>
+
+    <div id="queryPage" class="layout page-view">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>球員查詢</h2>
+        </div>
+        <div class="panel-body">
+          <div class="control-group">
+            <label for="querySearch">球員或球隊關鍵字</label>
+            <input id="querySearch" type="search" placeholder="輸入球員姓名或球隊">
+          </div>
+          <div class="control-group">
+            <label for="queryTeam">球隊</label>
+            <select id="queryTeam">
+              <option value="">全部球隊</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="queryPosition">守位</label>
+            <select id="queryPosition">
+              <option value="">全部守位</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label>可選球員</label>
+            <div id="queryPlayerList" class="player-list query-list" aria-live="polite"></div>
+          </div>
+          <div id="queryMessage" class="message"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>球員成績與合約</h2>
+        </div>
+        <div class="panel-body">
+          <div id="queryEmptyState" class="message info">選擇球員後顯示年度成績與合約內容。</div>
+          <div id="queryDetail" class="result-grid" hidden></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const state = {
+      role: "hitter",
+      players: new Map(),
+      visiblePlayerIds: [],
+      selectedPlayerIds: new Set(),
+      previewPage: 1,
+      previewPageSize: 3,
+      features: [],
+    };
+    const queryState = {
+      players: new Map(),
+      selectedPlayerId: null,
+      loadedFilters: false,
+    };
+
+    const defaultFeatures = {
+      hitter: ["ops", "ops_plus", "war"],
+      pitcher: ["era", "era_plus", "war"],
+    };
+
+    const roleButtons = {
+      hitter: document.getElementById("hitterBtn"),
+      pitcher: document.getElementById("pitcherBtn"),
+    };
+    const pageTabs = {
+      training: document.getElementById("trainingTabBtn"),
+      query: document.getElementById("queryTabBtn"),
+    };
+    const trainingPage = document.getElementById("trainingPage");
+    const queryPage = document.getElementById("queryPage");
+    const playerSearch = document.getElementById("playerSearch");
+    const playerList = document.getElementById("playerList");
+    const selectAllBtn = document.getElementById("selectAllBtn");
+    const clearPlayersBtn = document.getElementById("clearPlayersBtn");
+    const selectedPlayers = document.getElementById("selectedPlayers");
+    const featureList = document.getElementById("featureList");
+    const selectAllFeaturesBtn = document.getElementById("selectAllFeaturesBtn");
+    const clearFeaturesBtn = document.getElementById("clearFeaturesBtn");
+    const startYear = document.getElementById("startYear");
+    const endYear = document.getElementById("endYear");
+    const trainBtn = document.getElementById("trainBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const message = document.getElementById("message");
+    const emptyState = document.getElementById("emptyState");
+    const statsPreview = document.getElementById("statsPreview");
+    const results = document.getElementById("results");
+    const querySearch = document.getElementById("querySearch");
+    const queryTeam = document.getElementById("queryTeam");
+    const queryPosition = document.getElementById("queryPosition");
+    const queryPlayerList = document.getElementById("queryPlayerList");
+    const queryMessage = document.getElementById("queryMessage");
+    const queryEmptyState = document.getElementById("queryEmptyState");
+    const queryDetail = document.getElementById("queryDetail");
+
+    function setMessage(text, type = "info") {
+      message.className = `message ${type}`;
+      message.textContent = text;
+      if (!text) {
+        message.className = "message";
+      }
+    }
+
+    function qualityClass(value) {
+      if (value === "好") return "good";
+      if (value.includes("可用") || value.includes("偏高") || value.includes("偏低")) return "warn";
+      return "bad";
+    }
+
+    function formatNumber(value) {
+      if (value === null || value === undefined) return "無法計算";
+      const number = Number(value);
+      if (!Number.isFinite(number)) return value;
+      return number.toLocaleString("en-US", { maximumFractionDigits: 3 });
+    }
+
+    function getCookie(name) {
+      const cookies = document.cookie ? document.cookie.split(";") : [];
+      for (const cookie of cookies) {
+        const trimmed = cookie.trim();
+        if (trimmed.startsWith(`${name}=`)) {
+          return decodeURIComponent(trimmed.slice(name.length + 1));
+        }
+      }
+      return "";
+    }
+
+    async function fetchJson(url, options = {}) {
+      const response = await fetch(url, options);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Request failed");
+      }
+      return data;
+    }
+
+    async function loadFeatures() {
+      const data = await fetchJson(`/api/features/?role=${state.role}`);
+      state.features = data.features;
+      const defaults = new Set(defaultFeatures[state.role]);
+      featureList.innerHTML = state.features.map((feature) => `
+        <label class="option-row">
+          <input type="checkbox" value="${feature.key}" ${defaults.has(feature.key) ? "checked" : ""}>
+            <span>
+              <span class="option-title">
+                <span>${feature.label}</span>
+                <span>${feature.direction_label}</span>
+              </span>
+              <span class="option-meta">${feature.description}</span>
+            </span>
+        </label>
+      `).join("");
+      selectAllFeaturesBtn.disabled = state.features.length === 0;
+      clearFeaturesBtn.disabled = state.features.length === 0;
+    }
+
+    async function loadPlayers() {
+      const params = new URLSearchParams({
+        role: state.role,
+        q: playerSearch.value.trim(),
+        start_year: startYear.value,
+        end_year: endYear.value,
+      });
+      const data = await fetchJson(`/api/contract-players/?${params.toString()}`);
+      data.players.forEach((player) => state.players.set(player.id, player));
+      state.visiblePlayerIds = data.players.map((player) => player.id);
+      selectAllBtn.disabled = data.players.length === 0;
+      clearPlayersBtn.disabled = state.selectedPlayerIds.size === 0;
+      playerList.innerHTML = data.players.length
+        ? data.players.map((player) => `
+          <label class="option-row">
+            <input type="checkbox" value="${player.id}" ${state.selectedPlayerIds.has(player.id) ? "checked" : ""}>
+            <span>
+              <span class="option-title">
+                <span>${player.name}</span>
+                <span>${player.contract_count} 份合約</span>
+              </span>
+              <span class="option-meta">${player.position}${player.team ? ` · ${player.team}` : ""}</span>
+            </span>
+          </label>
+        `).join("")
+        : `<div class="subtle">目前沒有符合條件的已簽約球員。</div>`;
+    }
+
+    function setVisiblePlayerCheckboxes(checked) {
+      playerList.querySelectorAll("input[type=checkbox]").forEach((input) => {
+        input.checked = checked;
+      });
+    }
+
+    function setFeatureCheckboxes(checked) {
+      featureList.querySelectorAll("input[type=checkbox]").forEach((input) => {
+        input.checked = checked;
+      });
+    }
+
+    function resetResults() {
+      results.hidden = true;
+      results.innerHTML = "";
+    }
+
+    function renderSelectedPlayers() {
+      const selected = [...state.selectedPlayerIds]
+        .map((id) => state.players.get(id))
+        .filter(Boolean);
+      selectedPlayers.innerHTML = selected.length
+        ? selected.map((player) => `
+          <span class="pill">${player.name}<button type="button" data-remove="${player.id}" aria-label="移除 ${player.name}">x</button></span>
+        `).join("")
+        : `<span class="subtle">尚未選取球員</span>`;
+      clearPlayersBtn.disabled = state.selectedPlayerIds.size === 0;
+    }
+
+    function hitterStatsTable(rows, emptyLabel) {
+      if (!rows.length) {
+        return `<div class="subtle">${emptyLabel}</div>`;
+      }
+      return `
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>年</th><th>所屬球隊</th><th>G</th><th>PA</th><th>AVG</th><th>OBP</th><th>SLG</th><th>OPS</th><th>OPS+<span class="metric-note">尚未加入球場因素</span></th><th>WAR</th><th>HR</th><th>RBI</th><th>SB</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((stat) => `
+                <tr>
+                  <td>${stat.season}</td>
+                  <td>${stat.team}</td>
+                  <td>${formatNumber(stat.games)}</td>
+                  <td>${formatNumber(stat.plate_appearances)}</td>
+                  <td>${formatNumber(stat.avg)}</td>
+                  <td>${formatNumber(stat.obp)}</td>
+                  <td>${formatNumber(stat.slg)}</td>
+                  <td>${formatNumber(stat.ops)}</td>
+                  <td>${formatNumber(stat.ops_plus)}</td>
+                  <td>${formatNumber(stat.war)}</td>
+                  <td>${formatNumber(stat.hrs)}</td>
+                  <td>${formatNumber(stat.rbi)}</td>
+                  <td>${formatNumber(stat.stolen_bases)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function pitcherStatsTable(rows, emptyLabel) {
+      if (!rows.length) {
+        return `<div class="subtle">${emptyLabel}</div>`;
+      }
+      return `
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>年</th><th>所屬球隊</th><th>G</th><th>GS</th><th>IP</th><th>W</th><th>L</th><th>SV</th><th>ERA</th><th>ERA+<span class="metric-note">尚未加入球場因素</span></th><th>WHIP</th><th>WAR</th><th>K</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((stat) => `
+                <tr>
+                  <td>${stat.season}</td>
+                  <td>${stat.team}</td>
+                  <td>${formatNumber(stat.games)}</td>
+                  <td>${formatNumber(stat.starts)}</td>
+                  <td>${formatNumber(stat.innings_pitched)}</td>
+                  <td>${formatNumber(stat.wins)}</td>
+                  <td>${formatNumber(stat.loses)}</td>
+                  <td>${formatNumber(stat.saves)}</td>
+                  <td>${formatNumber(stat.era)}</td>
+                  <td>${formatNumber(stat.era_plus)}</td>
+                  <td>${formatNumber(stat.whip)}</td>
+                  <td>${formatNumber(stat.war)}</td>
+                  <td>${formatNumber(stat.k)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function contractSummary(contract) {
+      const parts = [
+        `簽約年 ${contract.signing_year || "未知"}`,
+        `合約球季 ${contract.season || "未知"}`,
+      ];
+      if (contract.team) parts.push(contract.team);
+      if (contract.total_value) parts.push(`總值 ${formatNumber(contract.total_value)} ${contract.currency || ""}`);
+      if (contract.contract_years) parts.push(`${contract.contract_years} 年`);
+      if (contract.annual_average_value) parts.push(`AAV ${formatNumber(contract.annual_average_value)}`);
+      return parts.join(" · ");
+    }
+
+    function renderStatsPreview(data) {
+      if (!data.players.length) {
+        statsPreview.hidden = true;
+        statsPreview.innerHTML = "";
+        emptyState.style.display = "block";
+        return;
+      }
+      emptyState.style.display = "none";
+      statsPreview.hidden = false;
+      const selectedCount = state.selectedPlayerIds.size;
+      const pageCount = Math.max(1, Math.ceil(selectedCount / state.previewPageSize));
+      statsPreview.innerHTML = `
+        <div>
+          <h3 class="section-title">已選球員簽約年前五年成績</h3>
+          <div class="pager">
+            <span class="subtle">已選 ${selectedCount} 位，目前顯示第 ${state.previewPage} / ${pageCount} 頁</span>
+            <div class="pager-controls">
+              <button id="previewPrevBtn" class="secondary-btn" type="button" ${state.previewPage <= 1 ? "disabled" : ""}>上一頁</button>
+              <button id="previewNextBtn" class="secondary-btn" type="button" ${state.previewPage >= pageCount ? "disabled" : ""}>下一頁</button>
+            </div>
+          </div>
+          ${data.players.map((player) => `
+            <div class="detail-block">
+              <h3 class="section-title">${player.name} <span class="subtle">${player.position}${player.team ? ` · ${player.team}` : ""}</span></h3>
+              ${(player.stat_windows || []).length
+                ? player.stat_windows.map((window) => `
+                  <div class="detail-block">
+                    <div class="subtle">${contractSummary(window.contract)} · 成績範圍 ${window.history_start}-${window.history_end}</div>
+                    ${state.role === "pitcher"
+                      ? pitcherStatsTable(window.stats, `${player.name} 在 ${window.history_start}-${window.history_end} 沒有可顯示的投球成績。`)
+                      : hitterStatsTable(window.stats, `${player.name} 在 ${window.history_start}-${window.history_end} 沒有可顯示的打擊成績。`)}
+                  </div>
+                `).join("")
+                : `<div class="subtle">${player.name} 在目前簽約年份範圍內沒有可顯示的合約資料。</div>`}
+            </div>
+          `).join("")}
+        </div>
+      `;
+      const prevBtn = document.getElementById("previewPrevBtn");
+      const nextBtn = document.getElementById("previewNextBtn");
+      if (prevBtn) {
+        prevBtn.addEventListener("click", () => {
+          state.previewPage = Math.max(1, state.previewPage - 1);
+          loadStatsPreview().catch((error) => setMessage(error.message, "error"));
+        });
+      }
+      if (nextBtn) {
+        nextBtn.addEventListener("click", () => {
+          state.previewPage = Math.min(pageCount, state.previewPage + 1);
+          loadStatsPreview().catch((error) => setMessage(error.message, "error"));
+        });
+      }
+    }
+
+    async function loadStatsPreview() {
+      if (!state.selectedPlayerIds.size) {
+        renderStatsPreview({ players: [] });
+        return;
+      }
+      const selectedIds = [...state.selectedPlayerIds];
+      const pageCount = Math.max(1, Math.ceil(selectedIds.length / state.previewPageSize));
+      state.previewPage = Math.min(Math.max(state.previewPage, 1), pageCount);
+      const startIndex = (state.previewPage - 1) * state.previewPageSize;
+      const pageIds = selectedIds.slice(startIndex, startIndex + state.previewPageSize);
+      const params = new URLSearchParams({
+        mode: "training",
+        role: state.role,
+        start_year: startYear.value,
+        end_year: endYear.value,
+      });
+      pageIds.forEach((id) => params.append("player_ids", id));
+      const data = await fetchJson(`/api/player-stats/?${params.toString()}`);
+      renderStatsPreview(data);
+    }
+
+    async function updateSelectionPreview() {
+      resetResults();
+      renderSelectedPlayers();
+      await loadStatsPreview();
+    }
+
+    function selectedFeatures() {
+      return [...featureList.querySelectorAll("input[type=checkbox]:checked")].map((input) => input.value);
+    }
+
+    function renderMetricTable(metrics) {
+      return `
+        <div>
+          <h3 class="section-title">模型指標</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Target</th>
+                <th>R2</th>
+                <th>MAE</th>
+                <th>RMSE</th>
+                <th>數值說明</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${metrics.map((metric) => `
+                <tr>
+                  <td>
+                    <strong>${metric.label}</strong>
+                    <div class="subtle">${metric.description}</div>
+                  </td>
+                  <td>
+                    ${formatNumber(metric.r2)}
+                    <div><span class="quality ${qualityClass(metric.r2_quality)}">${metric.r2_quality}</span></div>
+                    <div class="subtle">越接近 1 越好，0.7 以上通常不錯。</div>
+                  </td>
+                  <td>
+                    ${formatNumber(metric.mae)}
+                    <div><span class="quality ${qualityClass(metric.mae_quality)}">${metric.mae_quality}</span></div>
+                    <div class="subtle">平均絕對誤差，越低越好。</div>
+                  </td>
+                  <td>
+                    ${formatNumber(metric.rmse)}
+                    <div><span class="quality ${qualityClass(metric.rmse_quality)}">${metric.rmse_quality}</span></div>
+                    <div class="subtle">均方根誤差，會比 MAE 更重視較大的預測誤差；越低越好。</div>
+                  </td>
+                  <td class="subtle">實際平均值：${formatNumber(metric.average_actual)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderImportances(importances) {
+      const rows = importances.slice(0, 12);
+      return `
+        <div>
+          <h3 class="section-title">Feature 重要度</h3>
+          <p class="subtle">
+            重要度越高，代表這次模型越常依賴該欄位來降低預測誤差；越低，代表它在目前資料與 feature 組合中的影響較小。這是模型內部判斷，不等於棒球上絕對不重要，也不代表因果關係。
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>欄位</th>
+                <th>重要度</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((item) => `
+                <tr>
+                  <td>${item.feature}</td>
+                  <td>${formatNumber(item.importance)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderResults(data) {
+      emptyState.style.display = "none";
+      results.hidden = false;
+      results.innerHTML = `
+        <div class="summary-band">
+          <div class="stat-box"><strong>${data.sample_count}</strong><span>訓練樣本</span></div>
+          <div class="stat-box"><strong>${data.history_years}</strong><span>每份合約回看年數</span></div>
+          <div class="stat-box"><strong>${data.feature_columns.length}</strong><span>實際模型欄位</span></div>
+          <div class="stat-box"><strong>${data.evaluation_mode === "holdout" ? "Holdout" : "Train"}</strong><span>評估模式</span></div>
+        </div>
+        ${renderMetricTable(data.metrics)}
+        ${renderImportances(data.feature_importances)}
+        <div>
+          <h3 class="section-title">改善建議</h3>
+          <ul class="advice-list">
+            ${data.advice.map((item) => `<li>${item}</li>`).join("")}
+          </ul>
+        </div>
+        <div>
+          <h3 class="section-title">略過資料</h3>
+          <div class="subtle">略過 ${data.skipped_count} 筆。常見原因是缺少合約 target 或前五年成績。</div>
+        </div>
+      `;
+    }
+
+    function setQueryMessage(text, type = "info") {
+      queryMessage.className = `message ${type}`;
+      queryMessage.textContent = text;
+      if (!text) {
+        queryMessage.className = "message";
+      }
+    }
+
+    async function loadQueryFilters() {
+      const data = await fetchJson("/api/player-filter-options/");
+      queryTeam.innerHTML = `<option value="">全部球隊</option>` + data.teams.map((team) => `
+        <option value="${team.id}">${team.name}</option>
+      `).join("");
+      queryPosition.innerHTML = `<option value="">全部守位</option>` + data.positions.map((position) => `
+        <option value="${position.value}">${position.value} · ${position.label}</option>
+      `).join("");
+      queryState.loadedFilters = true;
+    }
+
+    async function loadQueryPlayers() {
+      const params = new URLSearchParams({
+        q: querySearch.value.trim(),
+        team_id: queryTeam.value,
+        position: queryPosition.value,
+      });
+      const data = await fetchJson(`/api/player-search/?${params.toString()}`);
+      queryState.players.clear();
+      data.players.forEach((player) => queryState.players.set(player.id, player));
+      queryPlayerList.innerHTML = data.players.length
+        ? data.players.map((player) => `
+          <label class="option-row">
+            <input type="radio" name="queryPlayer" value="${player.id}" ${queryState.selectedPlayerId === player.id ? "checked" : ""}>
+            <span>
+              <span class="option-title">
+                <span>${player.name}</span>
+                <span>${player.position}</span>
+              </span>
+              <span class="option-meta">${player.team || "無球隊"} · ${player.stat_count} 筆成績 · ${player.contract_count} 份合約</span>
+            </span>
+          </label>
+        `).join("")
+        : `<div class="subtle">目前沒有符合條件的球員。</div>`;
+    }
+
+    function contractsTable(contracts) {
+      if (!contracts.length) {
+        return `<div class="subtle">目前沒有合約資料。</div>`;
+      }
+      return `
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>簽約年</th><th>合約球季</th><th>球隊</th><th>總值</th><th>年限</th><th>AAV</th><th>薪資</th><th>幣別</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${contracts.map((contract) => `
+                <tr>
+                  <td>${contract.signing_year || ""}</td>
+                  <td>${contract.season || ""}</td>
+                  <td>${contract.team || ""}</td>
+                  <td>${formatNumber(contract.total_value)}</td>
+                  <td>${formatNumber(contract.contract_years)}</td>
+                  <td>${formatNumber(contract.annual_average_value)}</td>
+                  <td>${formatNumber(contract.salary)}</td>
+                  <td>${contract.currency || ""}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderQueryDetail(data) {
+      if (!data.players.length) {
+        queryDetail.hidden = true;
+        queryDetail.innerHTML = "";
+        queryEmptyState.style.display = "block";
+        return;
+      }
+      const player = data.players[0];
+      const role = player.position === "P" ? "pitcher" : "hitter";
+      queryEmptyState.style.display = "none";
+      queryDetail.hidden = false;
+      queryDetail.innerHTML = `
+        <div>
+          <h3 class="section-title">${player.name} <span class="subtle">${player.position}${player.team ? ` · ${player.team}` : ""}</span></h3>
+          <div class="detail-block">
+            <h3 class="section-title">年度成績</h3>
+            ${role === "pitcher"
+              ? pitcherStatsTable(player.stats || [], `${player.name} 目前沒有可顯示的投球成績。`)
+              : hitterStatsTable(player.stats || [], `${player.name} 目前沒有可顯示的打擊成績。`)}
+          </div>
+          <div class="detail-block">
+            <h3 class="section-title">合約內容</h3>
+            ${contractsTable(player.contracts || [])}
+          </div>
+        </div>
+      `;
+    }
+
+    async function loadQueryDetail(playerId) {
+      const player = queryState.players.get(playerId);
+      if (!player) {
+        renderQueryDetail({ players: [] });
+        return;
+      }
+      const role = player.position === "P" ? "pitcher" : "hitter";
+      const params = new URLSearchParams({
+        mode: "query",
+        role,
+        player_ids: playerId,
+      });
+      const data = await fetchJson(`/api/player-stats/?${params.toString()}`);
+      renderQueryDetail(data);
+    }
+
+    async function showPage(page) {
+      const isTraining = page === "training";
+      trainingPage.classList.toggle("is-active", isTraining);
+      queryPage.classList.toggle("is-active", !isTraining);
+      pageTabs.training.classList.toggle("active", isTraining);
+      pageTabs.query.classList.toggle("active", !isTraining);
+      pageTabs.training.setAttribute("aria-selected", isTraining ? "true" : "false");
+      pageTabs.query.setAttribute("aria-selected", !isTraining ? "true" : "false");
+      if (!isTraining && !queryState.loadedFilters) {
+        await loadQueryFilters();
+        await loadQueryPlayers();
+      }
+    }
+
+    async function trainModel() {
+      setMessage("模型訓練中...", "info");
+      trainBtn.disabled = true;
+      try {
+        const data = await fetchJson("/api/train-salary-model/", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": getCookie("csrftoken"),
+          },
+          body: JSON.stringify({
+            role: state.role,
+            player_ids: [...state.selectedPlayerIds],
+            features: selectedFeatures(),
+            start_year: Number(startYear.value),
+            end_year: Number(endYear.value),
+          }),
+        });
+        setMessage("", "info");
+        renderResults(data);
+      } catch (error) {
+        setMessage(error.message, "error");
+      } finally {
+        trainBtn.disabled = false;
+      }
+    }
+
+    async function setRole(role) {
+      state.role = role;
+      state.selectedPlayerIds.clear();
+      state.players.clear();
+      state.visiblePlayerIds = [];
+      state.previewPage = 1;
+      roleButtons.hitter.classList.toggle("active", role === "hitter");
+      roleButtons.pitcher.classList.toggle("active", role === "pitcher");
+      await loadFeatures();
+      await loadPlayers();
+      await updateSelectionPreview();
+    }
+
+    let searchTimer = null;
+    playerSearch.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(async () => {
+        await loadPlayers();
+        await updateSelectionPreview();
+      }, 220);
+    });
+
+    let yearTimer = null;
+    function reloadPlayersForYearRange() {
+      clearTimeout(yearTimer);
+      yearTimer = setTimeout(async () => {
+        state.selectedPlayerIds.clear();
+        state.players.clear();
+        state.previewPage = 1;
+        await loadPlayers();
+        await updateSelectionPreview();
+      }, 220);
+    }
+    startYear.addEventListener("input", reloadPlayersForYearRange);
+    endYear.addEventListener("input", reloadPlayersForYearRange);
+
+    playerList.addEventListener("change", (event) => {
+      const input = event.target;
+      if (input.type !== "checkbox") return;
+      const id = Number(input.value);
+      if (input.checked) {
+        state.selectedPlayerIds.add(id);
+      } else {
+        state.selectedPlayerIds.delete(id);
+      }
+      state.previewPage = 1;
+      updateSelectionPreview().catch((error) => setMessage(error.message, "error"));
+    });
+
+    selectedPlayers.addEventListener("click", (event) => {
+      const removeId = event.target.dataset.remove;
+      if (!removeId) return;
+      state.selectedPlayerIds.delete(Number(removeId));
+      state.previewPage = 1;
+      loadPlayers()
+        .then(updateSelectionPreview)
+        .catch((error) => setMessage(error.message, "error"));
+    });
+
+    selectAllBtn.addEventListener("click", () => {
+      state.visiblePlayerIds.forEach((id) => state.selectedPlayerIds.add(id));
+      state.previewPage = 1;
+      setVisiblePlayerCheckboxes(true);
+      updateSelectionPreview().catch((error) => setMessage(error.message, "error"));
+    });
+
+    clearPlayersBtn.addEventListener("click", () => {
+      state.selectedPlayerIds.clear();
+      state.previewPage = 1;
+      setVisiblePlayerCheckboxes(false);
+      updateSelectionPreview().catch((error) => setMessage(error.message, "error"));
+    });
+
+    selectAllFeaturesBtn.addEventListener("click", () => {
+      setFeatureCheckboxes(true);
+    });
+
+    clearFeaturesBtn.addEventListener("click", () => {
+      setFeatureCheckboxes(false);
+    });
+
+    roleButtons.hitter.addEventListener("click", () => setRole("hitter"));
+    roleButtons.pitcher.addEventListener("click", () => setRole("pitcher"));
+    pageTabs.training.addEventListener("click", () => {
+      showPage("training").catch((error) => setMessage(error.message, "error"));
+    });
+    pageTabs.query.addEventListener("click", () => {
+      showPage("query").catch((error) => setQueryMessage(error.message, "error"));
+    });
+    clearBtn.addEventListener("click", () => {
+      state.selectedPlayerIds.clear();
+      state.previewPage = 1;
+      loadPlayers()
+        .then(updateSelectionPreview)
+        .catch((error) => setMessage(error.message, "error"));
+    });
+    trainBtn.addEventListener("click", trainModel);
+
+    let queryTimer = null;
+    function scheduleQueryReload() {
+      clearTimeout(queryTimer);
+      queryTimer = setTimeout(async () => {
+        queryState.selectedPlayerId = null;
+        await loadQueryPlayers();
+        renderQueryDetail({ players: [] });
+      }, 220);
+    }
+    querySearch.addEventListener("input", scheduleQueryReload);
+    queryTeam.addEventListener("change", scheduleQueryReload);
+    queryPosition.addEventListener("change", scheduleQueryReload);
+    queryPlayerList.addEventListener("change", (event) => {
+      const input = event.target;
+      if (input.type !== "radio") return;
+      queryState.selectedPlayerId = Number(input.value);
+      loadQueryDetail(queryState.selectedPlayerId).catch((error) => setQueryMessage(error.message, "error"));
+    });
+
+    setRole("hitter").catch((error) => setMessage(error.message, "error"));
+  </script>
+</body>
+</html>

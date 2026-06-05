@@ -16,6 +16,15 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path
 
+from baseball_data import views
+
 urlpatterns = [
+    path('', views.training_dashboard, name='training_dashboard'),
+    path('api/features/', views.feature_options_api, name='feature_options_api'),
+    path('api/contract-players/', views.contract_players_api, name='contract_players_api'),
+    path('api/player-filter-options/', views.player_filter_options_api, name='player_filter_options_api'),
+    path('api/player-search/', views.player_search_api, name='player_search_api'),
+    path('api/player-stats/', views.player_stats_api, name='player_stats_api'),
+    path('api/train-salary-model/', views.train_salary_model_api, name='train_salary_model_api'),
     path('admin/', admin.site.urls),
 ]
