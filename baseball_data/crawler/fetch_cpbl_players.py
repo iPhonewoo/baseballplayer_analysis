@@ -1,3 +1,26 @@
+"""
+CPBL 球員與年度成績爬蟲。
+
+用途：
+- 從 CPBL 官網球隊頁匯入球員基本資料。
+- 可同步匯入一軍年度打擊、投球與守備成績。
+- 資料會寫入 Player、Team、Nationality、BattingStat、PitchingStat、FieldingStat。
+
+常用操作：
+- 匯入全部 CPBL 球員基本資料：
+  python manage.py import_cpbl_players
+- 匯入指定球隊：
+  python manage.py import_cpbl_players --team 中信兄弟
+- 匯入指定球隊並同步成績：
+  python manage.py import_cpbl_players --team 中信兄弟 --with-stats
+- 調整爬取間隔：
+  python manage.py import_cpbl_players --with-stats --sleep 1.0
+
+注意：
+- CPBL 成績 API 需要從球員頁解析 RequestVerificationToken。
+- kindCode 預設 A，代表一軍例行賽資料。
+"""
+
 import time
 import sys
 import json
@@ -53,6 +76,19 @@ POSITION_MAP = {
     "內野手": "IF",
     "外野手": "OF",
 }
+
+VALID_POSITIONS = {
+    "P", "C", "1B", "2B", "3B", "SS", "IF", "LF", "CF", "RF", "OF", "DH",
+}
+
+
+def normalize_position(raw_position: str, default: str = "OF") -> str:
+    """
+    功能：將來源網站位置文字轉成 Player.position 可接受代碼。
+    目的：避免未知位置或中文字直接寫進 choices 不支援的值。
+    """
+    mapped = POSITION_MAP.get(raw_position, raw_position[:3])
+    return mapped if mapped in VALID_POSITIONS else default
 
 
 def safe_print(message: str) -> None:
@@ -154,7 +190,7 @@ def parse_cpbl_players(html: str, team_name: str, page_url: str) -> list[dict]:
         players.append(
             {
                 "full_name": full_name,
-                "position": POSITION_MAP.get(raw_position, raw_position[:3]),
+                "position": normalize_position(raw_position),
                 "raw_position": raw_position,
                 "team_name": team_name,
                 "reference_url": reference_url,
