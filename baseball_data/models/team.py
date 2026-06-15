@@ -2,7 +2,19 @@ from django.db import models
 from .nationality import Nationality
 
 class Team(models.Model):
+    class MLBLeague(models.TextChoices):
+        AMERICAN = "AL", "American League"
+        NATIONAL = "NL", "National League"
+        UNKNOWN = "UNKNOWN", "Unknown"
+
     name = models.CharField(max_length=100)
+    mlb_id = models.PositiveIntegerField(null=True, blank=True, unique=True)
+    mlb_league = models.CharField(
+        max_length=7,
+        choices=MLBLeague.choices,
+        default=MLBLeague.UNKNOWN,
+        db_index=True,
+    )
     city = models.CharField(max_length=100, null=True, blank=True)
     nationality = models.ForeignKey(
         Nationality,

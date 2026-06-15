@@ -480,6 +480,19 @@
       margin-top: 10px;
     }
 
+    .comparison-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .comparison-toggle {
+      width: min(300px, 100%);
+    }
+
     .pager {
       display: flex;
       align-items: center;
@@ -569,6 +582,15 @@
           </div>
 
           <div class="control-group">
+            <label for="trainingMlbLeague">MLB 聯盟</label>
+            <select id="trainingMlbLeague">
+              <option value="">全部聯盟</option>
+              <option value="AL">美國聯盟</option>
+              <option value="NL">國家聯盟</option>
+            </select>
+          </div>
+
+          <div class="control-group">
             <label for="playerSearch">已有合約球員</label>
             <input id="playerSearch" type="search" placeholder="輸入球員姓名或球隊關鍵字">
             <div id="playerList" class="player-list" aria-live="polite"></div>
@@ -647,6 +669,14 @@
             </select>
           </div>
           <div class="control-group">
+            <label for="queryMlbLeague">MLB 聯盟</label>
+            <select id="queryMlbLeague">
+              <option value="">全部聯盟</option>
+              <option value="AL">美國聯盟</option>
+              <option value="NL">國家聯盟</option>
+            </select>
+          </div>
+          <div class="control-group">
             <label>可選球員</label>
             <div id="queryPlayerList" class="player-list query-list" aria-live="polite"></div>
           </div>
@@ -682,6 +712,8 @@
       players: new Map(),
       selectedPlayerId: null,
       loadedFilters: false,
+      comparisonMode: "average",
+      detailData: null,
     };
 
     const defaultFeatures = {
@@ -702,6 +734,7 @@
     const playerSearch = document.getElementById("playerSearch");
     const trainingPosition = document.getElementById("trainingPosition");
     const trainingCareerStatus = document.getElementById("trainingCareerStatus");
+    const trainingMlbLeague = document.getElementById("trainingMlbLeague");
     const playerList = document.getElementById("playerList");
     const selectAllBtn = document.getElementById("selectAllBtn");
     const clearPlayersBtn = document.getElementById("clearPlayersBtn");
@@ -721,6 +754,7 @@
     const queryTeam = document.getElementById("queryTeam");
     const queryPosition = document.getElementById("queryPosition");
     const queryCareerStatus = document.getElementById("queryCareerStatus");
+    const queryMlbLeague = document.getElementById("queryMlbLeague");
     const queryPlayerList = document.getElementById("queryPlayerList");
     const queryMessage = document.getElementById("queryMessage");
     const queryEmptyState = document.getElementById("queryEmptyState");
@@ -812,6 +846,7 @@
         position: state.position,
         q: playerSearch.value.trim(),
         career_status: trainingCareerStatus.value,
+        mlb_league: trainingMlbLeague.value,
         start_year: startYear.value,
         end_year: endYear.value,
       });
@@ -829,7 +864,7 @@
                 <span>${player.name}</span>
                 <span>${player.contract_count} 份合約</span>
               </span>
-              <span class="option-meta">${player.position}${player.team ? ` · ${player.team}` : ""} · ${player.career_status_label}</span>
+              <span class="option-meta">${player.position}${player.team ? ` · ${player.team}` : ""} · ${player.mlb_league_label} · ${player.career_status_label}</span>
             </span>
           </label>
         `).join("")
@@ -1132,7 +1167,7 @@
           </div>
           ${data.players.map((player) => `
             <div class="detail-block">
-              <h3 class="section-title">${player.name} <span class="subtle">${player.position}${player.team ? ` · ${player.team}` : ""} · ${player.career_status_label}</span></h3>
+              <h3 class="section-title">${player.name} <span class="subtle">${player.position}${player.team ? ` · ${player.team}` : ""} · ${player.mlb_league_label} · ${player.career_status_label}</span></h3>
               ${trainingPlayerWindows(player)}
             </div>
           `).join("")}
@@ -1319,6 +1354,7 @@
         team_id: queryTeam.value,
         position: queryPosition.value,
         career_status: queryCareerStatus.value,
+        mlb_league: queryMlbLeague.value,
       });
       const data = await fetchJson(`/api/player-search/?${params.toString()}`);
       queryState.players.clear();
@@ -1332,11 +1368,56 @@
                 <span>${player.name}</span>
                 <span>${player.position}</span>
               </span>
-              <span class="option-meta">${player.team || "無球隊"} · ${player.career_status_label} · ${player.stat_count} 筆年度成績 · ${player.contract_count} 份合約</span>
+              <span class="option-meta">${player.team || "無球隊"} · ${player.mlb_league_label} · ${player.career_status_label} · ${player.stat_count} 筆年度成績 · ${player.contract_count} 份合約</span>
             </span>
           </label>
         `).join("")
         : `<div class="subtle">目前沒有符合條件的球員。</div>`;
+    }
+
+    function leagueComparisonTable(comparisons) {
+      if (!comparisons.length) {
+        return `<div class="subtle">目前沒有可用的 AL／NL 年度基準，請先重新同步 MLB 一般年度成績。</div>`;
+      }
+      const benchmarkKey = queryState.comparisonMode === "pr80" ? "pr80" : "league_average";
+      const benchmarkLabel = queryState.comparisonMode === "pr80" ? "聯盟 PR80" : "聯盟平均";
+      return `
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>年</th><th>聯盟</th><th>指標</th><th>球員數值</th><th>${benchmarkLabel}</th><th>比較樣本</th></tr>
+            </thead>
+            <tbody>
+              ${comparisons.map((comparison) => comparison.metrics.map((metric) => `
+                <tr>
+                  <td>${comparison.season}</td>
+                  <td>${comparison.mlb_league_label}</td>
+                  <td>${metric.label}</td>
+                  <td>${formatNumber(metric.player_value)}</td>
+                  <td>${formatNumber(metric[benchmarkKey])}</td>
+                  <td>${comparison.sample_size}</td>
+                </tr>
+              `).join("")).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function leagueComparisonSection(comparisons) {
+      return `
+        <div class="comparison-toolbar">
+          <div>
+            <h3 class="section-title">聯盟比較</h3>
+            <div class="subtle">PR80 為同年度、同聯盟中表現前 20% 的門檻。</div>
+          </div>
+          <div class="segmented comparison-toggle" role="group" aria-label="聯盟比較模式">
+            <button type="button" data-comparison-mode="average" class="${queryState.comparisonMode === "average" ? "active" : ""}">聯盟平均</button>
+            <button type="button" data-comparison-mode="pr80" class="${queryState.comparisonMode === "pr80" ? "active" : ""}">聯盟 PR80</button>
+          </div>
+        </div>
+        ${leagueComparisonTable(comparisons)}
+      `;
     }
 
     function contractsTable(contracts) {
@@ -1371,6 +1452,7 @@
     }
 
     function renderQueryDetail(data) {
+      queryState.detailData = data;
       if (!data.players.length) {
         queryDetail.hidden = true;
         queryDetail.innerHTML = "";
@@ -1383,12 +1465,15 @@
       queryDetail.hidden = false;
       queryDetail.innerHTML = `
         <div>
-          <h3 class="section-title">${player.name} <span class="subtle">${player.position}${player.team ? ` · ${player.team}` : ""} · ${player.career_status_label}</span></h3>
+          <h3 class="section-title">${player.name} <span class="subtle">${player.position}${player.team ? ` · ${player.team}` : ""} · ${player.mlb_league_label} · ${player.career_status_label}</span></h3>
           <div class="detail-block">
             <h3 class="section-title">年度成績</h3>
             ${role === "pitcher"
               ? pitcherStatsTable(player.stats || [], `${player.name} 目前沒有可顯示的投球成績。`)
               : hitterStatsTable(player.stats || [], `${player.name} 目前沒有可顯示的打擊成績。`)}
+          </div>
+          <div class="detail-block">
+            ${leagueComparisonSection(player.league_comparisons || [])}
           </div>
           <div class="detail-block">
             <h3 class="section-title">官方進階數據</h3>
@@ -1410,6 +1495,12 @@
           </div>
         </div>
       `;
+      queryDetail.querySelectorAll("[data-comparison-mode]").forEach((button) => {
+        button.addEventListener("click", () => {
+          queryState.comparisonMode = button.dataset.comparisonMode;
+          renderQueryDetail(queryState.detailData);
+        });
+      });
     }
 
     async function loadQueryDetail(playerId) {
@@ -1502,6 +1593,20 @@
     });
 
     trainingCareerStatus.addEventListener("change", async () => {
+      state.selectedPlayerIds.clear();
+      state.players.clear();
+      state.visiblePlayerIds = [];
+      state.previewPage = 1;
+      state.expandedWindowPlayerIds.clear();
+      try {
+        await loadPlayers();
+        await updateSelectionPreview();
+      } catch (error) {
+        setMessage(error.message, "error");
+      }
+    });
+
+    trainingMlbLeague.addEventListener("change", async () => {
       state.selectedPlayerIds.clear();
       state.players.clear();
       state.visiblePlayerIds = [];
@@ -1618,6 +1723,7 @@
     queryTeam.addEventListener("change", scheduleQueryReload);
     queryPosition.addEventListener("change", scheduleQueryReload);
     queryCareerStatus.addEventListener("change", scheduleQueryReload);
+    queryMlbLeague.addEventListener("change", scheduleQueryReload);
     queryPlayerList.addEventListener("change", (event) => {
       const input = event.target;
       if (input.type !== "radio") return;

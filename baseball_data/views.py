@@ -1,4 +1,6 @@
 import json
+import math
+from statistics import mean
 
 from django.db.models import Count, Q
 from django.http import JsonResponse
@@ -24,6 +26,30 @@ CAREER_STATUS_LABELS = {
     Player.CareerStatus.HISTORICAL: "歷史球員",
     Player.CareerStatus.UNKNOWN: "狀態未知",
 }
+MLB_LEAGUE_LABELS = {
+    Team.MLBLeague.AMERICAN: "美國聯盟",
+    Team.MLBLeague.NATIONAL: "國家聯盟",
+    Team.MLBLeague.UNKNOWN: "聯盟未知",
+}
+
+HITTER_COMPARISON_METRICS = (
+    ("avg", "AVG", True),
+    ("obp", "OBP", True),
+    ("slg", "SLG", True),
+    ("ops", "OPS", True),
+    ("ops_plus", "OPS+", True),
+    ("hrs", "HR", True),
+    ("rbi", "RBI", True),
+    ("stolen_bases", "SB", True),
+)
+PITCHER_COMPARISON_METRICS = (
+    ("era", "ERA", False),
+    ("whip", "WHIP", False),
+    ("era_plus", "ERA+", True),
+    ("wins", "W", True),
+    ("saves", "SV", True),
+    ("k", "K", True),
+)
 
 
 def _career_status_filter(request) -> str:
@@ -34,6 +60,17 @@ def _career_status_error(career_status: str) -> JsonResponse | None:
     allowed = {Player.CareerStatus.ACTIVE, Player.CareerStatus.HISTORICAL}
     if career_status and career_status not in allowed:
         return JsonResponse({"error": "career_status must be ACTIVE or HISTORICAL"}, status=400)
+    return None
+
+
+def _mlb_league_filter(request) -> str:
+    return request.GET.get("mlb_league", "").strip().upper()
+
+
+def _mlb_league_error(mlb_league: str) -> JsonResponse | None:
+    allowed = {Team.MLBLeague.AMERICAN, Team.MLBLeague.NATIONAL}
+    if mlb_league and mlb_league not in allowed:
+        return JsonResponse({"error": "mlb_league must be AL or NL"}, status=400)
     return None
 
 
@@ -77,6 +114,7 @@ def contract_players_api(request):
     role = request.GET.get("role", "hitter")
     position = request.GET.get("position", "").strip().upper()
     career_status = _career_status_filter(request)
+    mlb_league = _mlb_league_filter(request)
     query = request.GET.get("q", "").strip()
     try:
         start_year = int(request.GET.get("start_year") or 2010)
@@ -89,6 +127,9 @@ def contract_players_api(request):
     career_status_error = _career_status_error(career_status)
     if career_status_error:
         return career_status_error
+    mlb_league_error = _mlb_league_error(mlb_league)
+    if mlb_league_error:
+        return mlb_league_error
     allowed_positions = {option["value"] for option in get_position_options(role)}
     if position and position not in allowed_positions:
         return JsonResponse({"error": "position is not valid for the selected role"}, status=400)
@@ -119,6 +160,8 @@ def contract_players_api(request):
             players = players.filter(position=position)
     if career_status:
         players = players.filter(career_status=career_status)
+    if mlb_league:
+        players = players.filter(team__mlb_league=mlb_league)
 
     if query:
         players = players.filter(
@@ -135,6 +178,10 @@ def contract_players_api(request):
             "team": player.team.name if player.team else "",
             "career_status": player.career_status,
             "career_status_label": CAREER_STATUS_LABELS[player.career_status],
+            "mlb_league": player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN,
+            "mlb_league_label": MLB_LEAGUE_LABELS[
+                player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN
+            ],
             "contract_count": player.contract_count,
         }
         for player in players.order_by("last_name", "first_name")[:100]
@@ -174,10 +221,14 @@ def player_search_api(request):
     team_id = request.GET.get("team_id", "").strip()
     position = request.GET.get("position", "").strip()
     career_status = _career_status_filter(request)
+    mlb_league = _mlb_league_filter(request)
 
     career_status_error = _career_status_error(career_status)
     if career_status_error:
         return career_status_error
+    mlb_league_error = _mlb_league_error(mlb_league)
+    if mlb_league_error:
+        return mlb_league_error
 
     players = Player.objects.filter(league="MLB").select_related("team").annotate(
         contract_count=Count("contract_salaries", distinct=True),
@@ -190,6 +241,8 @@ def player_search_api(request):
         players = players.filter(position=position)
     if career_status:
         players = players.filter(career_status=career_status)
+    if mlb_league:
+        players = players.filter(team__mlb_league=mlb_league)
     if query:
         players = players.filter(
             Q(first_name__icontains=query)
@@ -205,6 +258,10 @@ def player_search_api(request):
             "team": player.team.name if player.team else "",
             "career_status": player.career_status,
             "career_status_label": CAREER_STATUS_LABELS[player.career_status],
+            "mlb_league": player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN,
+            "mlb_league_label": MLB_LEAGUE_LABELS[
+                player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN
+            ],
             "contract_count": player.contract_count,
             "stat_count": player.pitching_count if player.position == "P" else player.batting_count,
         }
@@ -224,6 +281,8 @@ def _batting_row(stat: BattingStat) -> dict:
     return {
         "season": stat.season,
         "team": stat.team_name or stat.team_no,
+        "mlb_league": stat.mlb_league,
+        "mlb_league_label": MLB_LEAGUE_LABELS[stat.mlb_league],
         "games": stat.games,
         "plate_appearances": stat.plate_appearances,
         "avg": float(stat.avg or 0),
@@ -242,6 +301,8 @@ def _pitching_row(stat: PitchingStat) -> dict:
     return {
         "season": stat.season,
         "team": stat.team_name or stat.team_no,
+        "mlb_league": stat.mlb_league,
+        "mlb_league_label": MLB_LEAGUE_LABELS[stat.mlb_league],
         "games": stat.games,
         "starts": stat.starts,
         "innings_pitched": float(stat.innings_pitched or 0),
@@ -356,6 +417,83 @@ def _stats_rows(player: Player, role: str, start_year: int | None = None, end_ye
     if limit:
         queryset = queryset[:limit]
     return [serializer(stat) for stat in queryset]
+
+
+def _percentile(values: list[float], percentile: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    index = (len(ordered) - 1) * percentile
+    lower = math.floor(index)
+    upper = math.ceil(index)
+    if lower == upper:
+        return ordered[lower]
+    weight = index - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * weight
+
+
+def _comparison_value(value) -> float | None:
+    if value is None:
+        return None
+    return float(value)
+
+
+def _league_comparison_rows(stats, role: str) -> list[dict]:
+    model = PitchingStat if role == "pitcher" else BattingStat
+    metric_specs = PITCHER_COMPARISON_METRICS if role == "pitcher" else HITTER_COMPARISON_METRICS
+    cache = {}
+    comparisons = []
+
+    for stat in stats:
+        league = stat.mlb_league
+        if league == Team.MLBLeague.UNKNOWN:
+            continue
+        cache_key = (stat.season, league)
+        if cache_key not in cache:
+            queryset = model.objects.filter(season=stat.season, mlb_league=league)
+            if role == "pitcher":
+                queryset = queryset.filter(innings_pitched__gt=0)
+            else:
+                queryset = queryset.filter(plate_appearances__gt=0)
+            cache[cache_key] = list(queryset.values(*(key for key, _, _ in metric_specs)))
+
+        population = cache[cache_key]
+        metrics = []
+        for key, label, higher_is_better in metric_specs:
+            values = [
+                number
+                for row in population
+                if (number := _comparison_value(row.get(key))) is not None
+                and (key not in {"ops_plus", "era_plus"} or number > 0)
+            ]
+            player_value = _comparison_value(getattr(stat, key, None))
+            if player_value is None or not values:
+                continue
+            percentile = 0.80 if higher_is_better else 0.20
+            metrics.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "player_value": round(player_value, 3),
+                    "league_average": round(mean(values), 3),
+                    "pr80": round(_percentile(values, percentile), 3),
+                    "higher_is_better": higher_is_better,
+                }
+            )
+        if metrics:
+            comparisons.append(
+                {
+                    "season": stat.season,
+                    "team": stat.team_name or stat.team_no,
+                    "mlb_league": league,
+                    "mlb_league_label": MLB_LEAGUE_LABELS[league],
+                    "sample_size": len(population),
+                    "metrics": metrics,
+                }
+            )
+    return comparisons
 
 
 def _advanced_stats_rows(
@@ -483,11 +621,18 @@ def player_stats_api(request):
             "team": player.team.name if player.team else "",
             "career_status": player.career_status,
             "career_status_label": CAREER_STATUS_LABELS[player.career_status],
+            "mlb_league": player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN,
+            "mlb_league_label": MLB_LEAGUE_LABELS[
+                player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN
+            ],
         }
         if mode == "training":
             player_data["stat_windows"] = _training_stat_windows(player, role, start_year, end_year)
         else:
-            player_data["stats"] = _stats_rows(player, role, limit=12)
+            stats = list(_stats_queryset(player, role)[:12])
+            serializer = _pitching_row if role == "pitcher" else _batting_row
+            player_data["stats"] = [serializer(stat) for stat in stats]
+            player_data["league_comparisons"] = _league_comparison_rows(stats, role)
             player_data["advanced_stats"] = _advanced_stats_rows(player, role, limit=12)
             player_data["fielding_stats"] = _fielding_stats_rows(player, limit=12)
             player_data["contracts"] = [

@@ -258,12 +258,46 @@ def _unknown_nationality() -> Nationality:
     return get_or_create_nationality("Unknown")
 
 
+def _mlb_league_from_team_payload(team: dict) -> str:
+    league = team.get("league") or {}
+    league_id = str(league.get("id") or "")
+    league_name = str(league.get("name") or league.get("nameShort") or "").lower()
+    if league_id == "103" or "american" in league_name:
+        return Team.MLBLeague.AMERICAN
+    if league_id == "104" or "national" in league_name:
+        return Team.MLBLeague.NATIONAL
+    return Team.MLBLeague.UNKNOWN
+
+
 def _team_from_split(split: dict) -> Team | None:
     team = split.get("team") or {}
     name = team.get("name") or team.get("abbreviation") or ""
     if not name:
         return None
-    return Team.objects.get_or_create(name=name)[0]
+    team_id = _to_optional_int(team.get("id"))
+    team_object = Team.objects.filter(mlb_id=team_id).first() if team_id else None
+    if team_object is None:
+        team_object = Team.objects.filter(name=name).first()
+    if team_object is None:
+        team_object = Team(name=name)
+
+    changed_fields = []
+    if team_object.name != name:
+        team_object.name = name
+        changed_fields.append("name")
+    if team_id and team_object.mlb_id != team_id:
+        team_object.mlb_id = team_id
+        changed_fields.append("mlb_id")
+    mlb_league = _mlb_league_from_team_payload(team)
+    if mlb_league != Team.MLBLeague.UNKNOWN and team_object.mlb_league != mlb_league:
+        team_object.mlb_league = mlb_league
+        changed_fields.append("mlb_league")
+    if team_object.pk:
+        if changed_fields:
+            team_object.save(update_fields=changed_fields)
+    else:
+        team_object.save()
+    return team_object
 
 
 def _team_no(team: dict) -> str:
@@ -362,6 +396,7 @@ def fetch_statsapi_splits(
             "playerPool": "ALL",
             "sportIds": 1,
             "limit": 10000,
+            "hydrate": "team(league)",
         },
         timeout=30,
     )
@@ -426,6 +461,7 @@ def import_statsapi_batting_stats(
                 team_no=team_no,
                 defaults={
                     "team_name": team.get("name") or team_no,
+                    "mlb_league": player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN,
                     "games": _to_int(stat.get("gamesPlayed")),
                     "plate_appearances": _to_int(stat.get("plateAppearances")),
                     "at_bats": _to_int(stat.get("atBats")),
@@ -512,6 +548,7 @@ def import_statsapi_pitching_stats(
                 team_no=team_no,
                 defaults={
                     "team_name": team.get("name") or team_no,
+                    "mlb_league": player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN,
                     "games": _to_int(stat.get("gamesPlayed")),
                     "starts": _to_int(stat.get("gamesStarted")),
                     "complete_games": _to_int(stat.get("completeGames")),

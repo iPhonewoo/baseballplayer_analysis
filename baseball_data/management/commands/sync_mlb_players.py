@@ -4,7 +4,7 @@ Django command：同步 MLB 官方 StatsAPI 的年度球員成績。
 用途：
 - 使用 MLB 官方 StatsAPI 匯入年度打擊、投球、守備與 seasonAdvanced 進階成績。
 - 建立或更新 Player、一般年度成績、AdvancedBattingStat 與 AdvancedPitchingStat。
-- 依球員 profile 補上生日、主要守位與現役狀態，讓薪資模型與前端篩選使用。
+- 依球員 profile 補上生日、主要守位與現役狀態，並保存球隊及年度成績所屬的 AL／NL。
 - 匯入完成後預設重算 OPS+ 與 ERA+。
 
 常用操作：
@@ -40,6 +40,7 @@ Django command：同步 MLB 官方 StatsAPI 的年度球員成績。
 - 全量 2010 到 2026 會跑比較久，因為每一年會抓五種統計與球員 profile。
 - StatsAPI profile 明確回傳 active=true/false 時會更新為 ACTIVE/HISTORICAL；未回傳時保留原狀態。
 - migration 後舊球員預設為 UNKNOWN，重新執行本指令後會逐步更新有 profile 的 MLB 球員。
+- 舊球隊與年度成績的 MLB 聯盟預設為 UNKNOWN；重新同步一般成績後會依官方 team league 回填 AL／NL。
 - 若合約 CSV 匯入時出現 player not found，可把 start-year 往前，例如 2005，增加舊球員被匯入的機率。
 """
 

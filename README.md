@@ -15,7 +15,7 @@
 
 ### `baseball_data/management/commands/sync_mlb_players.py`
 
-同步 MLB 官方 StatsAPI 的球員與年度成績。會建立或更新 `Player`、`Team`、`Nationality`，保存球員生日、主要守位與現役狀態，並寫入一般打擊、投球、守備資料，以及官方 `seasonAdvanced` 的打者與投手進階數據。
+同步 MLB 官方 StatsAPI 的球員與年度成績。會建立或更新 `Player`、`Team`、`Nationality`，保存球員生日、主要守位、現役狀態與球隊 AL／NL，並寫入一般打擊、投球、守備資料，以及官方 `seasonAdvanced` 的打者與投手進階數據。
 
 ### `baseball_data/management/commands/import_cpbl_players.py`
 
@@ -33,7 +33,7 @@
 
 ### `baseball_data/crawler/fetch_mlb_statsapi.py`
 
-MLB 官方 StatsAPI 匯入器。負責抓取 `season` 一般年度成績、`seasonAdvanced` 進階年度成績，以及球員生日、主要守位與 `active` 狀態，並以 `update_or_create` 寫入 Django models，因此重跑會更新既有資料而不會新增重複列。
+MLB 官方 StatsAPI 匯入器。負責抓取 `season` 一般年度成績、`seasonAdvanced` 進階年度成績，以及球員生日、主要守位、`active` 狀態與球隊所屬聯盟，並以 `update_or_create` 寫入 Django models，因此重跑會更新既有資料而不會新增重複列。
 
 ### `baseball_data/crawler/fetch_cpbl_players.py`
 
@@ -79,7 +79,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 
 ### `baseball_data/views.py`
 
-提供訓練模型頁面與 API。前端可以依守位及現役／歷史狀態選擇已有合約的球員與對應 feature，並送出訓練請求；球員查詢也可依狀態篩選，並顯示一般、官方進階與守備年度數據。
+提供訓練模型頁面與 API。前端可以依守位、現役／歷史狀態及美國／國家聯盟選擇已有合約的球員；球員查詢也支援相同篩選，並可切換查看同年度、同聯盟的平均值或 PR80。PR80 代表表現前 20% 的門檻，ERA、WHIP 等越低越好的指標使用第 20 百分位。
 
 主要 API：
 
@@ -115,6 +115,8 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 主要欄位：
 
 - `name`：球隊名稱。
+- `mlb_id`：MLB 官方球隊 ID。
+- `mlb_league`：MLB 球隊所屬聯盟，分為 `AL`、`NL`、`UNKNOWN`。
 - `city`：城市。
 - `nationality`：球隊所屬國籍。
 
@@ -147,6 +149,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 - `player`：球員。
 - `season`：年度。
 - `team_name`、`team_no`：球隊資訊。
+- `mlb_league`：該年度成績所屬的美國聯盟或國家聯盟。
 - `games`、`plate_appearances`、`at_bats`：出賽與打席資料。
 - `runs`、`hits`、`double`、`triple`、`hrs`、`total_bases`：打擊結果。
 - `rbi`、`walks`、`k`、`stolen_bases`、`caught_stealing`：進攻統計。
@@ -167,6 +170,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 - `player`：球員。
 - `season`：年度。
 - `team_name`、`team_no`：球隊資訊。
+- `mlb_league`：該年度成績所屬的美國聯盟或國家聯盟。
 - `games`、`starts`、`relief_appearances`：出賽型態。
 - `wins`、`loses`、`saves`、`holds`：勝敗與救援資料。
 - `innings_pitched`、`batters_faced`、`pitch_count`：投球量。

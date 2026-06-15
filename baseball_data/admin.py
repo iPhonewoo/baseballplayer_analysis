@@ -13,7 +13,13 @@ from .models import (
 )
 
 admin.site.register(Nationality)
-admin.site.register(Team)
+@admin.register(Team)
+class TeamAdmin(admin.ModelAdmin):
+    list_display = ("name", "mlb_id", "mlb_league", "city", "nationality")
+    list_filter = ("mlb_league", "nationality")
+    search_fields = ("name", "city")
+
+
 @admin.register(Player)
 class PlayerAdmin(admin.ModelAdmin):
     list_display = ("first_name", "last_name", "league", "position", "career_status", "team")

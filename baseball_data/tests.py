@@ -377,7 +377,11 @@ class ImporterExecutionTests(TestCase):
                                 {
                                     "season": "2024",
                                     "player": {"id": 3001, "fullName": "Api Hitter"},
-                                    "team": {"id": 119, "name": "Los Angeles Dodgers"},
+                                    "team": {
+                                        "id": 119,
+                                        "name": "Los Angeles Dodgers",
+                                        "league": {"id": 104, "name": "National League"},
+                                    },
                                     "stat": {
                                         "gamesPlayed": 100,
                                         "plateAppearances": 450,
@@ -423,7 +427,11 @@ class ImporterExecutionTests(TestCase):
                                 {
                                     "season": "2024",
                                     "player": {"id": 3002, "fullName": "Api Pitcher"},
-                                    "team": {"id": 136, "name": "Seattle Mariners"},
+                                    "team": {
+                                        "id": 136,
+                                        "name": "Seattle Mariners",
+                                        "league": {"id": 103, "name": "American League"},
+                                    },
                                     "stat": {
                                         "gamesPlayed": 30,
                                         "gamesStarted": 30,
@@ -478,6 +486,9 @@ class ImporterExecutionTests(TestCase):
         self.assertEqual(batting.team_no, "119")
         self.assertLessEqual(len(batting.team_no), 20)
         self.assertEqual(batting.team_name, "Los Angeles Dodgers")
+        self.assertEqual(batting.mlb_league, Team.MLBLeague.NATIONAL)
+        self.assertEqual(batting.player.team.mlb_id, 119)
+        self.assertEqual(batting.player.team.mlb_league, Team.MLBLeague.NATIONAL)
         self.assertEqual(pitching.era, Decimal("3.200"))
         self.assertEqual(pitching.player.position, "P")
         self.assertEqual(pitching.player.birth_date, date(1998, 3, 22))
@@ -485,6 +496,8 @@ class ImporterExecutionTests(TestCase):
         self.assertEqual(pitching.team_no, "136")
         self.assertLessEqual(len(pitching.team_no), 20)
         self.assertEqual(pitching.team_name, "Seattle Mariners")
+        self.assertEqual(pitching.mlb_league, Team.MLBLeague.AMERICAN)
+        self.assertEqual(pitching.player.team.mlb_league, Team.MLBLeague.AMERICAN)
 
     @patch("baseball_data.crawler.fetch_mlb_statsapi.time.sleep")
     @patch("baseball_data.crawler.fetch_mlb_statsapi.requests.Session")
@@ -1656,9 +1669,50 @@ class TrainingViewTests(TestCase):
         self.assertEqual([player["name"] for player in players], ["Active Player"])
         self.assertEqual(players[0]["career_status_label"], "現役")
 
+    def test_contract_players_api_filters_by_mlb_league(self):
+        nationality = Nationality.objects.create(name="United States", code="US")
+        al_team = Team.objects.create(name="Seattle Mariners", mlb_league=Team.MLBLeague.AMERICAN)
+        nl_team = Team.objects.create(name="Los Angeles Dodgers", mlb_league=Team.MLBLeague.NATIONAL)
+        al_player = Player.objects.create(
+            first_name="American",
+            last_name="Player",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=al_team,
+            reference_url="mlbstatsapi://player/720001-league",
+        )
+        nl_player = Player.objects.create(
+            first_name="National",
+            last_name="Player",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=nl_team,
+            reference_url="mlbstatsapi://player/720002-league",
+        )
+        for player in (al_player, nl_player):
+            ContractSalary.objects.create(
+                player=player,
+                team=player.team,
+                season=2025,
+                signing_year=2025,
+                salary=Decimal("1000000.00"),
+                currency="USD",
+            )
+
+        response = self.client.get(
+            "/api/contract-players/?role=hitter&mlb_league=AL&start_year=2025&end_year=2025"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        players = response.json()["players"]
+        self.assertEqual([player["name"] for player in players], ["American Player"])
+        self.assertEqual(players[0]["mlb_league_label"], "美國聯盟")
+
     def test_contract_players_api_filters_by_signing_year_range(self):
         nationality = Nationality.objects.create(name="United States", code="US")
-        team = Team.objects.create(name="Kansas City Royals")
+        team = Team.objects.create(name="Kansas City Royals", mlb_league=Team.MLBLeague.AMERICAN)
         included = Player.objects.create(
             first_name="Bobby",
             last_name="Witt Jr.",
@@ -1715,7 +1769,7 @@ class TrainingViewTests(TestCase):
 
     def test_player_stats_api_returns_selected_hitter_stats(self):
         nationality = Nationality.objects.create(name="United States", code="US")
-        team = Team.objects.create(name="Kansas City Royals")
+        team = Team.objects.create(name="Kansas City Royals", mlb_league=Team.MLBLeague.AMERICAN)
         player = Player.objects.create(
             first_name="Bobby",
             last_name="Witt Jr.",
@@ -1730,6 +1784,7 @@ class TrainingViewTests(TestCase):
             season=2025,
             team_no="KC",
             team_name="Kansas City Royals",
+            mlb_league=Team.MLBLeague.AMERICAN,
             games=158,
             plate_appearances=700,
             avg=Decimal("0.288"),
@@ -1753,6 +1808,30 @@ class TrainingViewTests(TestCase):
             pitches_per_plate_appearance=Decimal("4.1100"),
             walks_per_strikeout=Decimal("0.6200"),
         )
+        for index, avg in enumerate(("0.200", "0.220", "0.240", "0.260"), start=1):
+            comparison_player = Player.objects.create(
+                first_name="Comparison",
+                last_name=f"Hitter {index}",
+                position="SS",
+                league="MLB",
+                nationality=nationality,
+                team=team,
+                reference_url=f"mlbstatsapi://player/73000{index}-comparison",
+            )
+            BattingStat.objects.create(
+                player=comparison_player,
+                season=2025,
+                team_no="KC",
+                team_name="Kansas City Royals",
+                mlb_league=Team.MLBLeague.AMERICAN,
+                games=100,
+                plate_appearances=400,
+                avg=Decimal(avg),
+                obp=Decimal("0.300"),
+                slg=Decimal("0.400"),
+                ops=Decimal("0.700"),
+                ops_plus=100,
+            )
         FieldingStat.objects.create(
             player=player,
             season=2025,
@@ -1782,6 +1861,12 @@ class TrainingViewTests(TestCase):
         fielding = payload["players"][0]["fielding_stats"][0]
         self.assertEqual(fielding["position"], "SS")
         self.assertEqual(fielding["fielding_pct"], 0.976)
+        comparison = payload["players"][0]["league_comparisons"][0]
+        avg_metric = next(metric for metric in comparison["metrics"] if metric["key"] == "avg")
+        self.assertEqual(comparison["mlb_league"], "AL")
+        self.assertEqual(comparison["sample_size"], 5)
+        self.assertEqual(avg_metric["league_average"], 0.242)
+        self.assertEqual(avg_metric["pr80"], 0.266)
 
     def test_player_stats_api_training_mode_returns_five_years_before_signing(self):
         nationality = Nationality.objects.create(name="United States", code="US")
@@ -1863,7 +1948,7 @@ class TrainingViewTests(TestCase):
 
     def test_player_stats_api_returns_only_primary_position_fielding_stats(self):
         nationality = Nationality.objects.create(name="United States", code="US")
-        team = Team.objects.create(name="Los Angeles Dodgers")
+        team = Team.objects.create(name="Los Angeles Dodgers", mlb_league=Team.MLBLeague.NATIONAL)
         player = Player.objects.create(
             first_name="Will",
             last_name="Smith",
@@ -1908,7 +1993,7 @@ class TrainingViewTests(TestCase):
 
     def test_player_stats_api_returns_selected_pitcher_stats(self):
         nationality = Nationality.objects.create(name="Japan", code="JP")
-        team = Team.objects.create(name="Los Angeles Dodgers")
+        team = Team.objects.create(name="Los Angeles Dodgers", mlb_league=Team.MLBLeague.NATIONAL)
         player = Player.objects.create(
             first_name="Shohei",
             last_name="Ohtani",
@@ -1923,6 +2008,7 @@ class TrainingViewTests(TestCase):
             season=2025,
             team_no="LAD",
             team_name="Los Angeles Dodgers",
+            mlb_league=Team.MLBLeague.NATIONAL,
             games=20,
             starts=20,
             innings_pitched=Decimal("112.1"),
@@ -1947,6 +2033,29 @@ class TrainingViewTests(TestCase):
             whiff_percentage=Decimal("0.3350"),
             quality_starts=12,
         )
+        for index, era in enumerate(("2.000", "3.000", "4.000", "5.000"), start=1):
+            comparison_player = Player.objects.create(
+                first_name="Comparison",
+                last_name=f"Pitcher {index}",
+                position="P",
+                league="MLB",
+                nationality=nationality,
+                team=team,
+                reference_url=f"mlbstatsapi://player/74000{index}-comparison",
+            )
+            PitchingStat.objects.create(
+                player=comparison_player,
+                season=2025,
+                team_no="LAD",
+                team_name="Los Angeles Dodgers",
+                mlb_league=Team.MLBLeague.NATIONAL,
+                games=20,
+                innings_pitched=Decimal("100.0"),
+                era=Decimal(era),
+                whip=Decimal("1.200"),
+                era_plus=100,
+                k=100,
+            )
 
         response = self.client.get(f"/api/player-stats/?role=pitcher&player_ids={player.id}")
 
@@ -1958,11 +2067,15 @@ class TrainingViewTests(TestCase):
         advanced = payload["players"][0]["advanced_stats"][0]
         self.assertEqual(advanced["strikeouts_per_nine"], 12.03)
         self.assertEqual(advanced["whiff_percentage"], 0.335)
+        comparison = payload["players"][0]["league_comparisons"][0]
+        era_metric = next(metric for metric in comparison["metrics"] if metric["key"] == "era")
+        self.assertEqual(era_metric["league_average"], 3.436)
+        self.assertEqual(era_metric["pr80"], 2.8)
 
     def test_player_search_api_filters_by_team_position_and_query(self):
         nationality = Nationality.objects.create(name="United States", code="US")
-        royals = Team.objects.create(name="Kansas City Royals")
-        dodgers = Team.objects.create(name="Los Angeles Dodgers")
+        royals = Team.objects.create(name="Kansas City Royals", mlb_league=Team.MLBLeague.AMERICAN)
+        dodgers = Team.objects.create(name="Los Angeles Dodgers", mlb_league=Team.MLBLeague.NATIONAL)
         Player.objects.create(
             first_name="Bobby",
             last_name="Witt Jr.",
@@ -1982,12 +2095,15 @@ class TrainingViewTests(TestCase):
             reference_url="mlbstatsapi://player/669257-query",
         )
 
-        response = self.client.get(f"/api/player-search/?q=Bobby&team_id={royals.id}&position=SS")
+        response = self.client.get(
+            f"/api/player-search/?q=Bobby&team_id={royals.id}&position=SS&mlb_league=AL"
+        )
 
         self.assertEqual(response.status_code, 200)
         players = response.json()["players"]
         self.assertEqual(len(players), 1)
         self.assertEqual(players[0]["name"], "Bobby Witt Jr.")
+        self.assertEqual(players[0]["mlb_league_label"], "美國聯盟")
 
     def test_player_search_api_filters_by_historical_status(self):
         nationality = Nationality.objects.create(name="United States", code="US")
@@ -2052,6 +2168,10 @@ class TrainingViewTests(TestCase):
         self.assertIn('id="trainingPosition"', content)
         self.assertIn('id="trainingCareerStatus"', content)
         self.assertIn('id="queryCareerStatus"', content)
+        self.assertIn('id="trainingMlbLeague"', content)
+        self.assertIn('id="queryMlbLeague"', content)
+        self.assertIn('data-comparison-mode="average"', content)
+        self.assertIn('data-comparison-mode="pr80"', content)
         self.assertIn("年度守備成績", content)
         self.assertIn("overflow-x: scroll", content)
         self.assertIn("previewPageSize: 2", content)

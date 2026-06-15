@@ -1,5 +1,6 @@
 from django.db import models
 from .player import Player
+from .team import Team
 
 class BattingStat(models.Model):
     player = models.ForeignKey(
@@ -10,6 +11,12 @@ class BattingStat(models.Model):
     season = models.PositiveIntegerField(db_index=True)
     team_name = models.CharField(max_length=100, blank=True, default="")
     team_no = models.CharField(max_length=20, blank=True, default="")
+    mlb_league = models.CharField(
+        max_length=7,
+        choices=Team.MLBLeague.choices,
+        default=Team.MLBLeague.UNKNOWN,
+        db_index=True,
+    )
     games = models.PositiveIntegerField(default=0)
     plate_appearances = models.PositiveIntegerField(default=0)
     at_bats = models.PositiveIntegerField(default=0)
