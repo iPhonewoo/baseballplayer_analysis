@@ -6,28 +6,24 @@
 
 - MLB 年度成績使用官方 StatsAPI。
 - CPBL 球員與成績使用 CPBL 官網資料。
-- MLB 合約資料使用可解析的公開 HTML 合約表，目前主要保留 Spotrac contracts preset。
-- 已移除 Baseball-Reference 球員頁爬蟲、pybaseball/FanGraphs 匯入、國籍 repair 工具、早期假資料匯入工具，以及已確認爬不到資料的 Spotrac free-agents/extensions preset。
+- MLB 合約資料使用可解析的公開 HTML 合約表，目前保留 Spotrac contracts 與 Spotrac free-agents preset。
+- 已移除 Baseball-Reference 球員頁爬蟲、pybaseball/FanGraphs 匯入、國籍 repair 工具、早期假資料匯入工具，以及已確認爬不到資料的 Spotrac extensions preset。
 
 ## 專案結構
 
 ## Management Commands
 
-### `baseball_data/management/commands/import_mlb_players.py`
+### `baseball_data/management/commands/sync_mlb_players.py`
 
-匯入 MLB 官方 StatsAPI 的年度球員成績。會建立或更新 `Player`、`Team`、`Nationality`，並寫入 `BattingStat`、`PitchingStat` 與 `FieldingStat`。
+同步 MLB 官方 StatsAPI 的球員與年度成績。會建立或更新 `Player`、`Team`、`Nationality`，並寫入一般打擊、投球、守備資料，以及官方 `seasonAdvanced` 的打者與投手進階數據。
 
 ### `baseball_data/management/commands/import_cpbl_players.py`
 
 從 CPBL 官網匯入球員資料，可同步匯入打擊、投球與守備年度成績。主要寫入 `Player`、`Team`、`Nationality`、`BattingStat`、`PitchingStat`、`FieldingStat`。
 
-### `baseball_data/management/commands/crawl_contract_salaries.py`
+### `baseball_data/management/commands/sync_contract_salaries.py`
 
-爬取公開合約薪資列表頁，將多位球員的合約資料整理成標準 CSV。內建來源目前只保留可用的 Spotrac MLB contracts。
-
-### `baseball_data/management/commands/import_contract_salaries.py`
-
-將合約薪資資料寫入 `ContractSalary`。支援從 CSV 匯入，也支援指定單一球員與合約資料頁匯入。
+同步合約資料的統一指令。使用內建 Spotrac MLB contracts 或 free-agents 來源取得公開合約列表，輸出標準 CSV，也可直接或事後將 CSV 寫入 `ContractSalary`。
 
 ### `baseball_data/management/commands/recalculate_advanced_stats.py`
 
@@ -37,7 +33,7 @@
 
 ### `baseball_data/crawler/fetch_mlb_statsapi.py`
 
-MLB 官方 StatsAPI 匯入器。負責抓取年度打擊、投球、守備與球員生日資料，並轉換成專案內的 Django model 格式。這是目前 MLB 成績資料的主要來源。
+MLB 官方 StatsAPI 匯入器。負責抓取 `season` 一般年度成績、`seasonAdvanced` 進階年度成績與球員生日資料，並以 `update_or_create` 寫入 Django models，因此重跑會更新既有資料而不會新增重複列。
 
 ### `baseball_data/crawler/fetch_cpbl_players.py`
 
@@ -175,6 +171,26 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 - `era`、`whip`、`avg_allowed`：比率數據。
 - `era_plus`、`war`：進階數據欄位。
 - `raw_data`：原始資料。
+
+唯一鍵：`player`、`season`、`team_no`。
+
+### `AdvancedBattingStat`
+
+檔案：`baseball_data/models/advanced_batting.py`
+
+用途：保存 MLB StatsAPI `seasonAdvanced` 的年度打者進階數據。
+
+主要欄位：BABIP、ISO、揮棒數、揮空數、每打席用球數、BB/PA、K/PA、HR/PA、BB/K、滾地球與飛球等擊球型態資料。
+
+唯一鍵：`player`、`season`、`team_no`。
+
+### `AdvancedPitchingStat`
+
+檔案：`baseball_data/models/advanced_pitching.py`
+
+用途：保存 MLB StatsAPI `seasonAdvanced` 的年度投手進階數據。
+
+主要欄位：BABIP、被上壘率、被長打率、被 OPS、K/9、BB/9、HR/9、H/9、K/BB、K-BB%、Whiff%、好球率、每局用球、優質先發與承接跑者資料。
 
 唯一鍵：`player`、`season`、`team_no`。
 

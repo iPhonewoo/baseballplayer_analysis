@@ -17,11 +17,15 @@ from baseball_data.crawler.fetch_cpbl_players import (
     to_int as cpbl_to_int,
 )
 from baseball_data.crawler.fetch_contract_salaries import (
+    clean_contract_player_name,
     crawl_contract_listing_to_csv,
     extract_next_page_url,
     import_contract_salaries,
     import_contract_salaries_from_csv,
     import_contract_salaries_for_player,
+    inspect_contract_listing_html,
+    normalize_header_key,
+    normalized_contract_name_candidates,
     normalize_person_name,
     parse_contract_listing_rows,
     parse_contract_salary_rows,
@@ -34,7 +38,17 @@ from baseball_data.ml.advanced_stats import (
     recalculate_advanced_stats,
 )
 from baseball_data.ml.training import build_training_dataset, train_salary_model
-from baseball_data.models import BattingStat, ContractSalary, FieldingStat, Nationality, PitchingStat, Player, Team
+from baseball_data.models import (
+    AdvancedBattingStat,
+    AdvancedPitchingStat,
+    BattingStat,
+    ContractSalary,
+    FieldingStat,
+    Nationality,
+    PitchingStat,
+    Player,
+    Team,
+)
 
 
 class FakeResponse:
@@ -62,6 +76,16 @@ class ContractSalaryParserTests(SimpleTestCase):
     def test_normalize_person_name(self):
         self.assertEqual(normalize_person_name("Andrés Muñoz"), "andres munoz")
         self.assertEqual(normalize_person_name("Lance McCullers Jr."), "lance mccullers")
+        self.assertEqual(normalize_person_name("Bryce Harper QO"), "bryce harper")
+
+    def test_clean_spotrac_free_agent_headers_and_names(self):
+        self.assertEqual(normalize_header_key("Player (136)"), "player")
+        self.assertEqual(normalize_header_key("Value $1,296,090,377"), "value")
+        self.assertEqual(normalize_header_key("AAV $7,043,969"), "aav")
+        self.assertEqual(clean_contract_player_name("Josh Hamilton QO"), "Josh Hamilton")
+        self.assertIn("michael morse", normalized_contract_name_candidates("Mike Morse"))
+        self.assertIn("norichika aoki", normalized_contract_name_candidates("Nori Aoki"))
+        self.assertIn("vicente padilla", normalized_contract_name_candidates("Vincente Padilla"))
 
     def test_parse_money(self):
         self.assertEqual(parse_money("$30,000,000"), Decimal("30000000.00"))
@@ -152,6 +176,87 @@ class ContractSalaryParserTests(SimpleTestCase):
         self.assertEqual(rows[0]["total_value"], "700000000.00")
         self.assertEqual(rows[0]["contract_years"], "10")
         self.assertEqual(rows[0]["aav"], "70000000.00")
+
+    def test_parse_spotrac_free_agent_listing_rows(self):
+        html = """
+        <html>
+          <table>
+            <thead>
+              <tr>
+                <th>From</th>
+                <th>To</th>
+                <th>Player (116)</th>
+                <th>Pos</th>
+                <th>Yrs</th>
+                <th>Value $1,883,861,527</th>
+                <th>AAV $10,294,325</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>WSH</td>
+                <td>PHI</td>
+                <td><a href="/mlb/player/bryce-harper-6882/">Bryce Harper QO</a></td>
+                <td>RF/RF</td>
+                <td>13</td>
+                <td>$330,000,000</td>
+                <td>$25,384,615</td>
+              </tr>
+            </tbody>
+          </table>
+        </html>
+        """
+
+        rows = parse_contract_listing_rows(
+            html,
+            source_url="https://www.spotrac.com/mlb/free-agents/_/year/2019",
+            default_season=2019,
+        )
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["player_name"], "Bryce Harper")
+        self.assertEqual(rows[0]["season"], "2019")
+        self.assertEqual(rows[0]["signing_year"], "2019")
+        self.assertEqual(rows[0]["team"], "PHI")
+        self.assertEqual(rows[0]["total_value"], "330000000.00")
+        self.assertEqual(rows[0]["contract_years"], "13")
+        self.assertEqual(rows[0]["aav"], "25384615.00")
+
+    def test_inspect_contract_listing_html_reports_headers_and_samples(self):
+        html = """
+        <html>
+          <table id="free-agents">
+            <thead>
+              <tr>
+                <th>Player</th>
+                <th>Status</th>
+                <th>Years</th>
+                <th>Total Value</th>
+                <th>AAV</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Test Free Agent</td>
+                <td>Signed</td>
+                <td>3 years</td>
+                <td>$60,000,000</td>
+                <td>$20,000,000</td>
+              </tr>
+            </tbody>
+          </table>
+        </html>
+        """
+
+        inspection = inspect_contract_listing_html(
+            html,
+            source_url="https://example.test/free-agents",
+        )
+
+        self.assertEqual(inspection["table_count"], 1)
+        self.assertTrue(inspection["tables"][0]["looks_like_salary"])
+        self.assertIn("total value", inspection["tables"][0]["headers"])
+        self.assertEqual(inspection["tables"][0]["samples"][0]["player"], "Test Free Agent")
 
     def test_crawl_contract_listing_to_csv_writes_import_file(self):
         html = """
@@ -375,6 +480,143 @@ class ImporterExecutionTests(TestCase):
         self.assertEqual(pitching.team_no, "136")
         self.assertLessEqual(len(pitching.team_no), 20)
         self.assertEqual(pitching.team_name, "Seattle Mariners")
+
+    @patch("baseball_data.crawler.fetch_mlb_statsapi.time.sleep")
+    @patch("baseball_data.crawler.fetch_mlb_statsapi.requests.Session")
+    def test_import_statsapi_advanced_stats_updates_without_duplicates(self, mock_session_class, mock_sleep):
+        def advanced_responses(hitter_babip: str, pitcher_whiff: str):
+            return [
+                FakeResponse(
+                    json_data={
+                        "stats": [{
+                            "splits": [{
+                                "season": "2024",
+                                "player": {"id": 4101, "fullName": "Advanced Hitter"},
+                                "team": {"id": 119, "name": "Los Angeles Dodgers"},
+                                "stat": {
+                                    "age": 27,
+                                    "plateAppearances": 650,
+                                    "babip": hitter_babip,
+                                    "iso": ".245",
+                                    "totalSwings": 1100,
+                                    "swingAndMisses": 220,
+                                    "pitchesPerPlateAppearance": "4.12",
+                                    "walksPerStrikeout": "0.61",
+                                },
+                            }]
+                        }]
+                    }
+                ),
+                FakeResponse(
+                    json_data={
+                        "people": [{
+                            "id": 4101,
+                            "fullName": "Advanced Hitter",
+                            "primaryPosition": {"name": "Shortstop"},
+                        }]
+                    }
+                ),
+                FakeResponse(
+                    json_data={
+                        "stats": [{
+                            "splits": [{
+                                "season": "2024",
+                                "player": {"id": 4102, "fullName": "Advanced Pitcher"},
+                                "team": {"id": 136, "name": "Seattle Mariners"},
+                                "stat": {
+                                    "age": 29,
+                                    "babip": ".281",
+                                    "strikeoutsPer9": "10.45",
+                                    "baseOnBallsPer9": "2.31",
+                                    "strikeoutsToWalks": "4.52",
+                                    "whiffPercentage": pitcher_whiff,
+                                    "strikeoutsMinusWalksPercentage": ".221",
+                                    "qualityStarts": 18,
+                                },
+                            }]
+                        }]
+                    }
+                ),
+                FakeResponse(
+                    json_data={
+                        "people": [{
+                            "id": 4102,
+                            "fullName": "Advanced Pitcher",
+                            "primaryPosition": {"name": "Pitcher"},
+                        }]
+                    }
+                ),
+            ]
+
+        first_session = Mock()
+        first_session.get.side_effect = advanced_responses(".310", ".302")
+        second_session = Mock()
+        second_session.get.side_effect = advanced_responses(".325", ".318")
+        mock_session_class.side_effect = [first_session, second_session]
+
+        first_summary = import_statsapi_mlb_stats(
+            2024,
+            2024,
+            include_batting=False,
+            include_pitching=False,
+            include_advanced_batting=True,
+            include_advanced_pitching=True,
+            sleep_seconds=0,
+        )
+        second_summary = import_statsapi_mlb_stats(
+            2024,
+            2024,
+            include_batting=False,
+            include_pitching=False,
+            include_advanced_batting=True,
+            include_advanced_pitching=True,
+            sleep_seconds=0,
+        )
+
+        self.assertEqual(first_summary["advanced_batting"], 1)
+        self.assertEqual(first_summary["advanced_pitching"], 1)
+        self.assertEqual(second_summary["updated"], 2)
+        self.assertEqual(AdvancedBattingStat.objects.count(), 1)
+        self.assertEqual(AdvancedPitchingStat.objects.count(), 1)
+        self.assertEqual(AdvancedBattingStat.objects.get().babip, Decimal("0.3250"))
+        self.assertEqual(AdvancedBattingStat.objects.get().isolated_power, Decimal("0.2450"))
+        self.assertEqual(AdvancedPitchingStat.objects.get().whiff_percentage, Decimal("0.3180"))
+        self.assertEqual(AdvancedPitchingStat.objects.get().strikeouts_per_nine, Decimal("10.4500"))
+        self.assertEqual(
+            first_session.get.call_args_list[0].kwargs["params"]["stats"],
+            "seasonAdvanced",
+        )
+        self.assertEqual(
+            first_session.get.call_args_list[2].kwargs["params"]["stats"],
+            "seasonAdvanced",
+        )
+
+    @patch("baseball_data.crawler.fetch_mlb_statsapi._ensure_model_table")
+    @patch("baseball_data.crawler.fetch_mlb_statsapi.requests.Session")
+    def test_advanced_stats_sync_checks_migration_before_http_request(
+        self,
+        mock_session_class,
+        mock_ensure_model_table,
+    ):
+        mock_ensure_model_table.side_effect = RuntimeError(
+            'database table "baseball_data_advancedbattingstat" does not exist; '
+            "run `python manage.py migrate` before syncing advanced stats"
+        )
+        session = Mock()
+        mock_session_class.return_value = session
+
+        summary = import_statsapi_mlb_stats(
+            2024,
+            2024,
+            include_batting=False,
+            include_pitching=False,
+            include_advanced_batting=True,
+            sleep_seconds=0,
+        )
+
+        self.assertEqual(summary["skipped"], 1)
+        self.assertIn("python manage.py migrate", summary["errors"][0])
+        session.get.assert_not_called()
 
     @patch("baseball_data.crawler.fetch_mlb_statsapi.requests.Session")
     def test_import_statsapi_mlb_stats_records_http_errors(self, mock_session_class):
@@ -601,6 +843,51 @@ class ImporterExecutionTests(TestCase):
         self.assertTrue(ContractSalary.objects.filter(player=munoz).exists())
         self.assertTrue(ContractSalary.objects.filter(player=mccullers).exists())
 
+    def test_import_contract_salaries_from_csv_matches_common_name_aliases(self):
+        nationality = Nationality.objects.create(name="United States", code="US")
+        michael_morse = Player.objects.create(
+            first_name="Michael",
+            last_name="Morse",
+            position="RF",
+            league="MLB",
+            nationality=nationality,
+            reference_url="mlbstatsapi://player/434604",
+        )
+        aoki = Player.objects.create(
+            first_name="Norichika",
+            last_name="Aoki",
+            position="RF",
+            league="MLB",
+            nationality=nationality,
+            reference_url="mlbstatsapi://player/493114",
+        )
+        padilla = Player.objects.create(
+            first_name="Vicente",
+            last_name="Padilla",
+            position="P",
+            league="MLB",
+            nationality=nationality,
+            reference_url="mlbstatsapi://player/150302",
+        )
+
+        with NamedTemporaryFile("w+", suffix=".csv") as csv_file:
+            csv_file.write(
+                "player_name,season,signing_year,team,total_value,contract_years,aav,currency\n"
+                "Mike Morse,2014,2014,SF,$6000000,1,$6000000,USD\n"
+                "Nori Aoki,2015,2015,SF,$4000000,1,$4000000,USD\n"
+                "Vincente Padilla,2010,2010,LAD,$5025000,1,$5025000,USD\n"
+            )
+            csv_file.flush()
+
+            summary = import_contract_salaries_from_csv(csv_file.name, league="MLB")
+
+        self.assertEqual(summary["rows"], 3)
+        self.assertEqual(summary["saved"], 3)
+        self.assertEqual(summary["skipped"], 0)
+        self.assertTrue(ContractSalary.objects.filter(player=michael_morse).exists())
+        self.assertTrue(ContractSalary.objects.filter(player=aoki).exists())
+        self.assertTrue(ContractSalary.objects.filter(player=padilla).exists())
+
 
 class AdvancedStatsCalculationTests(TestCase):
     def test_formula_helpers_calculate_relative_to_league_average(self):
@@ -781,7 +1068,7 @@ class TrainingModelTests(TestCase):
         dataset = build_training_dataset(
             role="hitter",
             player_ids=[catcher.id, outfielder.id],
-            selected_features=["age", "games", "at_bats", "fielding_pct", "caught_stealing_pct", "position"],
+            selected_features=["age", "games", "at_bats", "fielding_pct", "position"],
         )
 
         self.assertEqual(len(dataset["X"]), 2)
@@ -789,9 +1076,27 @@ class TrainingModelTests(TestCase):
         self.assertIn("games_avg_5yr", dataset["feature_columns"])
         self.assertIn("at_bats_avg_5yr", dataset["feature_columns"])
         self.assertIn("fielding_pct_avg_5yr", dataset["feature_columns"])
-        self.assertIn("caught_stealing_pct_avg_5yr", dataset["feature_columns"])
         self.assertIn("position_C", dataset["feature_columns"])
         self.assertIn("position_RF", dataset["feature_columns"])
+
+        catcher_dataset = build_training_dataset(
+            role="hitter",
+            player_ids=[catcher.id, outfielder.id],
+            selected_features=["caught_stealing_pct"],
+            position="C",
+        )
+
+        self.assertEqual(len(catcher_dataset["X"]), 1)
+        self.assertEqual(catcher_dataset["samples"][0]["player"], "Casey Catcher")
+        self.assertIn("caught_stealing_pct_avg_5yr", catcher_dataset["feature_columns"])
+
+        with self.assertRaisesRegex(ValueError, "不支援的 feature"):
+            build_training_dataset(
+                role="hitter",
+                player_ids=[outfielder.id],
+                selected_features=["caught_stealing_pct"],
+                position="RF",
+            )
 
     def test_training_advice_warns_when_selected_feature_has_no_signal(self):
         player_one = self._create_hitter_with_contract("Zero", "War", Decimal("100000000.00"))
@@ -810,8 +1115,8 @@ class TrainingModelTests(TestCase):
 
 
 class ManagementCommandExecutionTests(SimpleTestCase):
-    @patch("baseball_data.management.commands.crawl_contract_salaries.crawl_contract_listing_to_csv")
-    def test_crawl_contract_salaries_command_executes(self, mock_crawl):
+    @patch("baseball_data.management.commands.sync_contract_salaries.crawl_contract_listing_to_csv")
+    def test_sync_contract_salaries_command_executes(self, mock_crawl):
         mock_crawl.return_value = {
             "source_url": "https://example.test/contracts",
             "output_path": "data/mlb_contracts.csv",
@@ -820,7 +1125,7 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         output = StringIO()
 
         call_command(
-            "crawl_contract_salaries",
+            "sync_contract_salaries",
             "--source-url",
             "https://example.test/contracts",
             "--season",
@@ -831,9 +1136,9 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         self.assertIn("Contract salary crawl finished", output.getvalue())
         mock_crawl.assert_called_once()
 
-    @patch("baseball_data.management.commands.crawl_contract_salaries.write_contract_rows_to_csv")
-    @patch("baseball_data.management.commands.crawl_contract_salaries.fetch_contract_listing_rows")
-    def test_crawl_contract_salaries_command_executes_year_template(self, mock_fetch, mock_write):
+    @patch("baseball_data.management.commands.sync_contract_salaries.write_contract_rows_to_csv")
+    @patch("baseball_data.management.commands.sync_contract_salaries.fetch_contract_listing_rows")
+    def test_sync_contract_salaries_command_executes_year_template(self, mock_fetch, mock_write):
         mock_fetch.side_effect = [
             [{"player_name": "Year One", "season": "2024"}],
             [{"player_name": "Year Two", "season": "2025"}],
@@ -841,7 +1146,7 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         output = StringIO()
 
         call_command(
-            "crawl_contract_salaries",
+            "sync_contract_salaries",
             "--source-url-template",
             "https://example.test/contracts/{year}",
             "--start-year",
@@ -862,14 +1167,14 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         mock_write.assert_called_once()
         self.assertEqual(len(mock_write.call_args.args[0]), 2)
 
-    @patch("baseball_data.management.commands.crawl_contract_salaries.write_contract_rows_to_csv")
-    @patch("baseball_data.management.commands.crawl_contract_salaries.fetch_contract_listing_rows")
-    def test_crawl_contract_salaries_command_executes_spotrac_source(self, mock_fetch, mock_write):
+    @patch("baseball_data.management.commands.sync_contract_salaries.write_contract_rows_to_csv")
+    @patch("baseball_data.management.commands.sync_contract_salaries.fetch_contract_listing_rows")
+    def test_sync_contract_salaries_command_executes_spotrac_source(self, mock_fetch, mock_write):
         mock_fetch.return_value = [{"player_name": "Spotrac Player", "season": "2024"}]
         output = StringIO()
 
         call_command(
-            "crawl_contract_salaries",
+            "sync_contract_salaries",
             "--source",
             "spotrac",
             "--start-year",
@@ -886,10 +1191,47 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         self.assertEqual(mock_fetch.call_args.kwargs["default_season"], 2024)
         mock_write.assert_called_once()
 
-    @patch("baseball_data.management.commands.crawl_contract_salaries.import_contract_salaries_from_csv")
-    @patch("baseball_data.management.commands.crawl_contract_salaries.write_contract_rows_to_csv")
-    @patch("baseball_data.management.commands.crawl_contract_salaries.fetch_contract_listing_rows")
-    def test_crawl_contract_salaries_skips_import_when_crawl_has_only_errors(
+    @patch("baseball_data.management.commands.sync_contract_salaries.inspect_contract_listing_url")
+    def test_sync_contract_salaries_command_inspects_spotrac_free_agents_source(self, mock_inspect):
+        mock_inspect.return_value = {
+            "source_url": "https://www.spotrac.com/mlb/free-agents/_/year/2025",
+            "table_count": 1,
+            "tables": [
+                {
+                    "index": 1,
+                    "id": "free-agents",
+                    "class": "",
+                    "caption": "",
+                    "looks_like_salary": True,
+                    "headers": ["player", "status", "years", "total value", "aav"],
+                    "row_count": 1,
+                    "samples": [{"player": "Test Player", "status": "Signed"}],
+                }
+            ],
+        }
+        output = StringIO()
+
+        call_command(
+            "sync_contract_salaries",
+            "--source",
+            "spotrac-free-agents",
+            "--start-year",
+            "2025",
+            "--end-year",
+            "2025",
+            "--inspect-source",
+            stdout=output,
+        )
+
+        self.assertIn("Spotrac MLB Free Agents", output.getvalue())
+        self.assertIn("https://www.spotrac.com/mlb/free-agents/_/year/2025", output.getvalue())
+        self.assertIn("total value", output.getvalue())
+        mock_inspect.assert_called_once()
+
+    @patch("baseball_data.management.commands.sync_contract_salaries.import_contract_salaries_from_csv")
+    @patch("baseball_data.management.commands.sync_contract_salaries.write_contract_rows_to_csv")
+    @patch("baseball_data.management.commands.sync_contract_salaries.fetch_contract_listing_rows")
+    def test_sync_contract_salaries_skips_import_when_crawl_has_only_errors(
         self,
         mock_fetch,
         mock_write,
@@ -899,7 +1241,7 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         output = StringIO()
 
         call_command(
-            "crawl_contract_salaries",
+            "sync_contract_salaries",
             "--source-url-template",
             "https://example.test/contracts/{year}",
             "--start-year",
@@ -915,10 +1257,10 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         mock_write.assert_called_once()
         mock_import.assert_not_called()
 
-    @patch("baseball_data.management.commands.crawl_contract_salaries.import_contract_salaries_from_csv")
-    @patch("baseball_data.management.commands.crawl_contract_salaries.write_contract_rows_to_csv")
-    @patch("baseball_data.management.commands.crawl_contract_salaries.fetch_contract_listing_rows")
-    def test_crawl_contract_salaries_skips_import_when_crawl_has_zero_rows_without_errors(
+    @patch("baseball_data.management.commands.sync_contract_salaries.import_contract_salaries_from_csv")
+    @patch("baseball_data.management.commands.sync_contract_salaries.write_contract_rows_to_csv")
+    @patch("baseball_data.management.commands.sync_contract_salaries.fetch_contract_listing_rows")
+    def test_sync_contract_salaries_skips_import_when_crawl_has_zero_rows_without_errors(
         self,
         mock_fetch,
         mock_write,
@@ -928,7 +1270,7 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         output = StringIO()
 
         call_command(
-            "crawl_contract_salaries",
+            "sync_contract_salaries",
             "--source-url-template",
             "https://example.test/contracts/{year}",
             "--start-year",
@@ -944,9 +1286,24 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         mock_write.assert_called_once()
         mock_import.assert_not_called()
 
-    @patch("baseball_data.management.commands.import_mlb_players.recalculate_advanced_stats")
-    @patch("baseball_data.management.commands.import_mlb_players.import_statsapi_mlb_stats")
-    def test_import_mlb_players_command_executes(self, mock_import, mock_recalculate):
+    @patch("baseball_data.management.commands.sync_contract_salaries.import_contract_salaries_from_csv")
+    def test_sync_contract_salaries_command_imports_csv_file(self, mock_import):
+        mock_import.return_value = {"rows": 1, "saved": 1, "skipped": 0, "errors": []}
+        output = StringIO()
+
+        call_command(
+            "sync_contract_salaries",
+            "--csv-file",
+            "data/mlb_contracts.csv",
+            stdout=output,
+        )
+
+        self.assertIn("Contract salary CSV import finished", output.getvalue())
+        mock_import.assert_called_once()
+
+    @patch("baseball_data.management.commands.sync_mlb_players.recalculate_advanced_stats")
+    @patch("baseball_data.management.commands.sync_mlb_players.import_statsapi_mlb_stats")
+    def test_sync_mlb_players_command_executes(self, mock_import, mock_recalculate):
         mock_import.return_value = {
             "players": 1,
             "created": 1,
@@ -960,16 +1317,16 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         mock_recalculate.return_value = {"batting_updated": 1, "pitching_updated": 0}
         output = StringIO()
 
-        call_command("import_mlb_players", "--with-stats", stdout=output)
+        call_command("sync_mlb_players", "--with-stats", stdout=output)
 
         self.assertIn("MLB import finished", output.getvalue())
         self.assertIn("Advanced stats recalculated", output.getvalue())
         mock_import.assert_called_once()
         mock_recalculate.assert_called_once()
 
-    @patch("baseball_data.management.commands.import_mlb_players.recalculate_advanced_stats")
-    @patch("baseball_data.management.commands.import_mlb_players.import_statsapi_mlb_stats")
-    def test_import_mlb_players_command_executes_statsapi_source(self, mock_import, mock_recalculate):
+    @patch("baseball_data.management.commands.sync_mlb_players.recalculate_advanced_stats")
+    @patch("baseball_data.management.commands.sync_mlb_players.import_statsapi_mlb_stats")
+    def test_sync_mlb_players_command_executes_statsapi_source(self, mock_import, mock_recalculate):
         mock_import.return_value = {
             "players": 2,
             "created": 2,
@@ -984,7 +1341,7 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         output = StringIO()
 
         call_command(
-            "import_mlb_players",
+            "sync_mlb_players",
             "--data-source",
             "statsapi",
             "--with-stats",
@@ -997,12 +1354,61 @@ class ManagementCommandExecutionTests(SimpleTestCase):
         mock_import.assert_called_once()
         mock_recalculate.assert_called_once()
 
-    @patch("baseball_data.management.commands.import_contract_salaries.import_contract_salaries")
-    def test_import_contract_salaries_command_executes(self, mock_import):
-        mock_import.return_value = {"players": 1, "saved": 1, "skipped": 0}
+    @patch("baseball_data.management.commands.sync_mlb_players.recalculate_advanced_stats")
+    @patch("baseball_data.management.commands.sync_mlb_players.import_statsapi_mlb_stats")
+    def test_sync_mlb_players_command_can_import_only_official_advanced_stats(
+        self,
+        mock_import,
+        mock_recalculate,
+    ):
+        mock_import.return_value = {
+            "players": 2,
+            "created": 0,
+            "updated": 2,
+            "skipped": 0,
+            "batting": 0,
+            "pitching": 0,
+            "fielding": 0,
+            "advanced_batting": 1,
+            "advanced_pitching": 1,
+            "profile_requests": 0,
+            "errors": [],
+        }
         output = StringIO()
 
-        call_command("import_contract_salaries", "--limit", "1", stdout=output)
+        call_command(
+            "sync_mlb_players",
+            "--source",
+            "advanced",
+            "--start-year",
+            "2024",
+            "--end-year",
+            "2024",
+            stdout=output,
+        )
+
+        kwargs = mock_import.call_args.kwargs
+        self.assertFalse(kwargs["include_batting"])
+        self.assertFalse(kwargs["include_pitching"])
+        self.assertFalse(kwargs["include_fielding"])
+        self.assertTrue(kwargs["include_advanced_batting"])
+        self.assertTrue(kwargs["include_advanced_pitching"])
+        self.assertIn("1 advanced batting rows", output.getvalue())
+        self.assertIn("1 advanced pitching rows", output.getvalue())
+        mock_recalculate.assert_not_called()
+
+    @patch("baseball_data.management.commands.sync_contract_salaries.import_contract_salaries")
+    def test_sync_contract_salaries_command_imports_existing_player_urls(self, mock_import):
+        mock_import.return_value = {"players": 1, "saved": 1, "skipped": 0, "requests": 1}
+        output = StringIO()
+
+        call_command(
+            "sync_contract_salaries",
+            "--import-existing-player-urls",
+            "--limit",
+            "1",
+            stdout=output,
+        )
 
         self.assertIn("Contract salary import finished", output.getvalue())
         mock_import.assert_called_once()
@@ -1036,6 +1442,75 @@ class ManagementCommandExecutionTests(SimpleTestCase):
 
 
 class TrainingViewTests(TestCase):
+    def test_feature_options_api_changes_features_by_position(self):
+        all_hitters = self.client.get("/api/features/?role=hitter")
+        catcher = self.client.get("/api/features/?role=hitter&position=C")
+        shortstop = self.client.get("/api/features/?role=hitter&position=SS")
+        designated_hitter = self.client.get("/api/features/?role=hitter&position=DH")
+
+        self.assertEqual(all_hitters.status_code, 200)
+        self.assertEqual(catcher.status_code, 200)
+        self.assertEqual(shortstop.status_code, 200)
+        self.assertEqual(designated_hitter.status_code, 200)
+
+        all_keys = {feature["key"] for feature in all_hitters.json()["features"]}
+        catcher_keys = {feature["key"] for feature in catcher.json()["features"]}
+        shortstop_keys = {feature["key"] for feature in shortstop.json()["features"]}
+        designated_hitter_keys = {feature["key"] for feature in designated_hitter.json()["features"]}
+
+        self.assertIn("position", all_keys)
+        self.assertNotIn("caught_stealing_pct", all_keys)
+        self.assertIn("caught_stealing_pct", catcher_keys)
+        self.assertIn("fielding_pct", catcher_keys)
+        self.assertNotIn("position", catcher_keys)
+        self.assertIn("fielding_pct", shortstop_keys)
+        self.assertNotIn("caught_stealing_pct", shortstop_keys)
+        self.assertNotIn("position", shortstop_keys)
+        self.assertNotIn("fielding_pct", designated_hitter_keys)
+        self.assertNotIn("caught_stealing_pct", designated_hitter_keys)
+        self.assertNotIn("position", designated_hitter_keys)
+
+    def test_contract_players_api_filters_by_position(self):
+        nationality = Nationality.objects.create(name="United States", code="US")
+        team = Team.objects.create(name="Los Angeles Dodgers")
+        catcher = Player.objects.create(
+            first_name="Will",
+            last_name="Smith",
+            position="C",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            reference_url="mlbstatsapi://player/669257-training-position",
+        )
+        shortstop = Player.objects.create(
+            first_name="Mookie",
+            last_name="Betts",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            reference_url="mlbstatsapi://player/605141-training-position",
+        )
+        for player in (catcher, shortstop):
+            ContractSalary.objects.create(
+                player=player,
+                team=team,
+                season=2025,
+                signing_year=2025,
+                salary=Decimal("20000000.00"),
+                total_value=Decimal("100000000.00"),
+                contract_years=5,
+                annual_average_value=Decimal("20000000.00"),
+                currency="USD",
+            )
+
+        response = self.client.get(
+            "/api/contract-players/?role=hitter&position=C&start_year=2025&end_year=2025"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([player["name"] for player in response.json()["players"]], ["Will Smith"])
+
     def test_contract_players_api_filters_by_signing_year_range(self):
         nationality = Nationality.objects.create(name="United States", code="US")
         team = Team.objects.create(name="Kansas City Royals")
@@ -1272,6 +1747,7 @@ class TrainingViewTests(TestCase):
         self.assertIn("csrftoken", response.cookies)
         content = response.content.decode()
         self.assertIn("Feature 重要度", content)
+        self.assertIn('id="trainingPosition"', content)
         self.assertIn("較大的預測誤差", content)
         self.assertNotIn("Feature 解讀", content)
         self.assertNotIn("大錯", content)
