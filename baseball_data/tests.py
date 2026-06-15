@@ -1700,6 +1700,20 @@ class TrainingViewTests(TestCase):
             pitches_per_plate_appearance=Decimal("4.1100"),
             walks_per_strikeout=Decimal("0.6200"),
         )
+        FieldingStat.objects.create(
+            player=player,
+            season=2025,
+            team_no="KC",
+            team_name="Kansas City Royals",
+            position="SS",
+            games=155,
+            chances=620,
+            putouts=210,
+            assists=395,
+            errors=15,
+            double_plays=92,
+            fielding_pct=Decimal("0.976"),
+        )
 
         response = self.client.get(f"/api/player-stats/?role=hitter&player_ids={player.id}")
 
@@ -1712,6 +1726,9 @@ class TrainingViewTests(TestCase):
         self.assertEqual(advanced["season"], 2025)
         self.assertEqual(advanced["babip"], 0.321)
         self.assertEqual(advanced["isolated_power"], 0.232)
+        fielding = payload["players"][0]["fielding_stats"][0]
+        self.assertEqual(fielding["position"], "SS")
+        self.assertEqual(fielding["fielding_pct"], 0.976)
 
     def test_player_stats_api_training_mode_returns_five_years_before_signing(self):
         nationality = Nationality.objects.create(name="United States", code="US")
@@ -1736,6 +1753,17 @@ class TrainingViewTests(TestCase):
             annual_average_value=Decimal("25000000.00"),
             currency="USD",
         )
+        ContractSalary.objects.create(
+            player=player,
+            team=team,
+            season=2024,
+            signing_year=2023,
+            salary=Decimal("1000000.00"),
+            total_value=Decimal("1000000.00"),
+            contract_years=1,
+            annual_average_value=Decimal("1000000.00"),
+            currency="USD",
+        )
         for season in range(2019, 2025):
             BattingStat.objects.create(
                 player=player,
@@ -1755,17 +1783,75 @@ class TrainingViewTests(TestCase):
                 babip=Decimal("0.3000"),
                 isolated_power=Decimal("0.1900"),
             )
+            FieldingStat.objects.create(
+                player=player,
+                season=season,
+                team_no="KC",
+                team_name="Kansas City Royals",
+                position="SS",
+                games=138,
+                chances=560,
+                fielding_pct=Decimal("0.970"),
+            )
 
         response = self.client.get(
-            f"/api/player-stats/?mode=training&role=hitter&start_year=2025&end_year=2025&player_ids={player.id}"
+            f"/api/player-stats/?mode=training&role=hitter&start_year=2023&end_year=2025&player_ids={player.id}"
         )
 
         self.assertEqual(response.status_code, 200)
-        window = response.json()["players"][0]["stat_windows"][0]
+        windows = response.json()["players"][0]["stat_windows"]
+        self.assertEqual([row["contract"]["signing_year"] for row in windows], [2025, 2023])
+        window = windows[0]
         self.assertEqual(window["history_start"], 2020)
         self.assertEqual(window["history_end"], 2024)
         self.assertEqual([row["season"] for row in window["stats"]], [2024, 2023, 2022, 2021, 2020])
         self.assertEqual([row["season"] for row in window["advanced_stats"]], [2024, 2023, 2022, 2021, 2020])
+        self.assertEqual([row["season"] for row in window["fielding_stats"]], [2024, 2023, 2022, 2021, 2020])
+
+    def test_player_stats_api_returns_only_primary_position_fielding_stats(self):
+        nationality = Nationality.objects.create(name="United States", code="US")
+        team = Team.objects.create(name="Los Angeles Dodgers")
+        player = Player.objects.create(
+            first_name="Will",
+            last_name="Smith",
+            position="C",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            reference_url="mlbstatsapi://player/669257-fielding",
+        )
+        FieldingStat.objects.create(
+            player=player,
+            season=2025,
+            team_no="LAD",
+            team_name="Los Angeles Dodgers",
+            position="C",
+            games=112,
+            chances=980,
+            passed_balls=5,
+            caught_stealing=24,
+            stolen_bases_allowed=56,
+            caught_stealing_pct=Decimal("0.300"),
+            fielding_pct=Decimal("0.995"),
+        )
+        FieldingStat.objects.create(
+            player=player,
+            season=2025,
+            team_no="LAD",
+            team_name="Los Angeles Dodgers",
+            position="1B",
+            games=3,
+            chances=18,
+            fielding_pct=Decimal("1.000"),
+        )
+
+        response = self.client.get(f"/api/player-stats/?role=hitter&player_ids={player.id}")
+
+        self.assertEqual(response.status_code, 200)
+        fielding_rows = response.json()["players"][0]["fielding_stats"]
+        self.assertEqual(len(fielding_rows), 1)
+        self.assertEqual(fielding_rows[0]["position"], "C")
+        self.assertEqual(fielding_rows[0]["caught_stealing_pct"], 0.3)
 
     def test_player_stats_api_returns_selected_pitcher_stats(self):
         nationality = Nationality.objects.create(name="Japan", code="JP")
@@ -1880,6 +1966,11 @@ class TrainingViewTests(TestCase):
         content = response.content.decode()
         self.assertIn("Feature 重要度", content)
         self.assertIn('id="trainingPosition"', content)
+        self.assertIn("年度守備成績", content)
+        self.assertIn("overflow-x: scroll", content)
+        self.assertIn("previewPageSize: 2", content)
+        self.assertIn("查看更多（另", content)
+        self.assertIn('data-toggle-windows="${player.id}"', content)
         self.assertIn("較大的預測誤差", content)
         self.assertNotIn("Feature 解讀", content)
         self.assertNotIn("大錯", content)

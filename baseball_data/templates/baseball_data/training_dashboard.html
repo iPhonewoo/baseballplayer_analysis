@@ -68,7 +68,20 @@
       align-items: start;
     }
 
+    .layout > *,
+    .panel-body,
+    .result-grid,
+    .result-grid > *,
+    .detail-block {
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+    }
+
     .panel {
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -86,6 +99,9 @@
     }
 
     .panel-body {
+      width: 100%;
+      max-width: 100%;
+      overflow: hidden;
       padding: 16px 18px;
     }
 
@@ -418,11 +434,50 @@
     }
 
     .table-scroll {
-      overflow-x: auto;
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      overflow-x: scroll;
+      overflow-y: hidden;
+      scrollbar-gutter: stable;
+      scrollbar-color: #8998a8 #e4eaf0;
+      scrollbar-width: auto;
+      overscroll-behavior-inline: contain;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .table-scroll::-webkit-scrollbar {
+      height: 12px;
+    }
+
+    .table-scroll::-webkit-scrollbar-track {
+      background: #e4eaf0;
+      border-radius: 6px;
+    }
+
+    .table-scroll::-webkit-scrollbar-thumb {
+      background: #8998a8;
+      border: 2px solid #e4eaf0;
+      border-radius: 6px;
+    }
+
+    .table-scroll table {
+      width: max-content;
+      min-width: 100%;
+    }
+
+    .table-scroll th,
+    .table-scroll td {
+      white-space: nowrap;
     }
 
     .detail-block + .detail-block {
       margin-top: 18px;
+    }
+
+    .window-toggle {
+      margin-top: 10px;
     }
 
     .pager {
@@ -602,7 +657,8 @@
       visiblePlayerIds: [],
       selectedPlayerIds: new Set(),
       previewPage: 1,
-      previewPageSize: 3,
+      previewPageSize: 2,
+      expandedWindowPlayerIds: new Set(),
       features: [],
     };
     const queryState = {
@@ -934,6 +990,48 @@
       `;
     }
 
+    function fieldingStatsTable(rows, playerPosition, emptyLabel) {
+      if (!rows.length) {
+        return `<div class="subtle">${emptyLabel}</div>`;
+      }
+      const showCatcherStats = playerPosition === "C";
+      return `
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>年</th><th>所屬球隊</th><th>守位</th><th>G</th><th>守備機會</th><th>刺殺</th><th>助殺</th><th>失誤</th><th>雙殺</th><th>三殺</th><th>守備率</th>
+                ${showCatcherStats ? "<th>捕逸</th><th>阻殺</th><th>被盜壘</th><th>阻殺率</th>" : ""}
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((stat) => `
+                <tr>
+                  <td>${stat.season}</td>
+                  <td>${stat.team}</td>
+                  <td>${stat.position}</td>
+                  <td>${formatNumber(stat.games)}</td>
+                  <td>${formatNumber(stat.chances)}</td>
+                  <td>${formatNumber(stat.putouts)}</td>
+                  <td>${formatNumber(stat.assists)}</td>
+                  <td>${formatNumber(stat.errors)}</td>
+                  <td>${formatNumber(stat.double_plays)}</td>
+                  <td>${formatNumber(stat.triple_plays)}</td>
+                  <td>${formatNumber(stat.fielding_pct)}</td>
+                  ${showCatcherStats ? `
+                    <td>${formatNumber(stat.passed_balls)}</td>
+                    <td>${formatNumber(stat.caught_stealing)}</td>
+                    <td>${formatNumber(stat.stolen_bases_allowed)}</td>
+                    <td>${formatNumber(stat.caught_stealing_pct)}</td>
+                  ` : ""}
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
     function contractSummary(contract) {
       const parts = [
         `簽約年 ${contract.signing_year || "未知"}`,
@@ -944,6 +1042,51 @@
       if (contract.contract_years) parts.push(`${contract.contract_years} 年`);
       if (contract.annual_average_value) parts.push(`AAV ${formatNumber(contract.annual_average_value)}`);
       return parts.join(" · ");
+    }
+
+    function trainingWindowTable(player, window) {
+      return `
+        <div class="detail-block">
+          <div class="subtle">${contractSummary(window.contract)} · 成績範圍 ${window.history_start}-${window.history_end}</div>
+          ${state.role === "pitcher"
+            ? pitcherStatsTable(window.stats, `${player.name} 在 ${window.history_start}-${window.history_end} 沒有可顯示的投球成績。`)
+            : hitterStatsTable(window.stats, `${player.name} 在 ${window.history_start}-${window.history_end} 沒有可顯示的打擊成績。`)}
+          <div class="subtle">官方進階數據</div>
+          ${state.role === "pitcher"
+            ? advancedPitcherStatsTable(window.advanced_stats || [], `${player.name} 在此期間沒有投手進階數據。`)
+            : advancedHitterStatsTable(window.advanced_stats || [], `${player.name} 在此期間沒有打者進階數據。`)}
+          <div class="subtle">守備成績</div>
+          ${fieldingStatsTable(
+            window.fielding_stats || [],
+            player.position,
+            `${player.name} 在此期間沒有符合主要守位的守備成績。`,
+          )}
+        </div>
+      `;
+    }
+
+    function trainingPlayerWindows(player) {
+      const windows = player.stat_windows || [];
+      if (!windows.length) {
+        return `<div class="subtle">${player.name} 在目前簽約年份範圍內沒有可顯示的合約資料。</div>`;
+      }
+
+      const expanded = state.expandedWindowPlayerIds.has(player.id);
+      const latestSigningYear = windows[0].contract.signing_year;
+      const latestWindows = windows.filter((window) => window.contract.signing_year === latestSigningYear);
+      const visibleWindows = expanded ? windows : latestWindows;
+      const hiddenCount = windows.length - latestWindows.length;
+      return `
+        ${visibleWindows.map((window) => trainingWindowTable(player, window)).join("")}
+        ${hiddenCount > 0 ? `
+          <button
+            class="secondary-btn window-toggle"
+            type="button"
+            data-toggle-windows="${player.id}"
+            aria-expanded="${expanded}"
+          >${expanded ? "收合" : `查看更多（另 ${hiddenCount} 個簽約範圍）`}</button>
+        ` : ""}
+      `;
     }
 
     function renderStatsPreview(data) {
@@ -970,20 +1113,7 @@
           ${data.players.map((player) => `
             <div class="detail-block">
               <h3 class="section-title">${player.name} <span class="subtle">${player.position}${player.team ? ` · ${player.team}` : ""}</span></h3>
-              ${(player.stat_windows || []).length
-                ? player.stat_windows.map((window) => `
-                  <div class="detail-block">
-                    <div class="subtle">${contractSummary(window.contract)} · 成績範圍 ${window.history_start}-${window.history_end}</div>
-                    ${state.role === "pitcher"
-                      ? pitcherStatsTable(window.stats, `${player.name} 在 ${window.history_start}-${window.history_end} 沒有可顯示的投球成績。`)
-                      : hitterStatsTable(window.stats, `${player.name} 在 ${window.history_start}-${window.history_end} 沒有可顯示的打擊成績。`)}
-                    <div class="subtle">官方進階數據</div>
-                    ${state.role === "pitcher"
-                      ? advancedPitcherStatsTable(window.advanced_stats || [], `${player.name} 在此期間沒有投手進階數據。`)
-                      : advancedHitterStatsTable(window.advanced_stats || [], `${player.name} 在此期間沒有打者進階數據。`)}
-                  </div>
-                `).join("")
-                : `<div class="subtle">${player.name} 在目前簽約年份範圍內沒有可顯示的合約資料。</div>`}
+              ${trainingPlayerWindows(player)}
             </div>
           `).join("")}
         </div>
@@ -1002,6 +1132,17 @@
           loadStatsPreview().catch((error) => setMessage(error.message, "error"));
         });
       }
+      statsPreview.querySelectorAll("[data-toggle-windows]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const playerId = Number(button.dataset.toggleWindows);
+          if (state.expandedWindowPlayerIds.has(playerId)) {
+            state.expandedWindowPlayerIds.delete(playerId);
+          } else {
+            state.expandedWindowPlayerIds.add(playerId);
+          }
+          renderStatsPreview(data);
+        });
+      });
     }
 
     async function loadStatsPreview() {
@@ -1235,6 +1376,14 @@
               : advancedHitterStatsTable(player.advanced_stats || [], `${player.name} 目前沒有可顯示的打者進階數據。`)}
           </div>
           <div class="detail-block">
+            <h3 class="section-title">年度守備成績</h3>
+            ${fieldingStatsTable(
+              player.fielding_stats || [],
+              player.position,
+              `${player.name} 目前沒有符合主要守位的守備成績。`,
+            )}
+          </div>
+          <div class="detail-block">
             <h3 class="section-title">合約內容</h3>
             ${contractsTable(player.contracts || [])}
           </div>
@@ -1307,6 +1456,7 @@
       state.players.clear();
       state.visiblePlayerIds = [];
       state.previewPage = 1;
+      state.expandedWindowPlayerIds.clear();
       roleButtons.hitter.classList.toggle("active", role === "hitter");
       roleButtons.pitcher.classList.toggle("active", role === "pitcher");
       await loadFeatures();
@@ -1320,6 +1470,7 @@
       state.players.clear();
       state.visiblePlayerIds = [];
       state.previewPage = 1;
+      state.expandedWindowPlayerIds.clear();
       try {
         await loadFeatures();
         await loadPlayers();
@@ -1345,6 +1496,7 @@
         state.selectedPlayerIds.clear();
         state.players.clear();
         state.previewPage = 1;
+        state.expandedWindowPlayerIds.clear();
         await loadPlayers();
         await updateSelectionPreview();
       }, 220);
@@ -1360,6 +1512,7 @@
         state.selectedPlayerIds.add(id);
       } else {
         state.selectedPlayerIds.delete(id);
+        state.expandedWindowPlayerIds.delete(id);
       }
       state.previewPage = 1;
       updateSelectionPreview().catch((error) => setMessage(error.message, "error"));
@@ -1369,6 +1522,7 @@
       const removeId = event.target.dataset.remove;
       if (!removeId) return;
       state.selectedPlayerIds.delete(Number(removeId));
+      state.expandedWindowPlayerIds.delete(Number(removeId));
       state.previewPage = 1;
       loadPlayers()
         .then(updateSelectionPreview)
@@ -1385,6 +1539,7 @@
     clearPlayersBtn.addEventListener("click", () => {
       state.selectedPlayerIds.clear();
       state.previewPage = 1;
+      state.expandedWindowPlayerIds.clear();
       setVisiblePlayerCheckboxes(false);
       updateSelectionPreview().catch((error) => setMessage(error.message, "error"));
     });
@@ -1408,6 +1563,7 @@
     clearBtn.addEventListener("click", () => {
       state.selectedPlayerIds.clear();
       state.previewPage = 1;
+      state.expandedWindowPlayerIds.clear();
       loadPlayers()
         .then(updateSelectionPreview)
         .catch((error) => setMessage(error.message, "error"));

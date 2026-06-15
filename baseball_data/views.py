@@ -12,6 +12,7 @@ from baseball_data.models import (
     AdvancedPitchingStat,
     BattingStat,
     ContractSalary,
+    FieldingStat,
     PitchingStat,
     Player,
     Team,
@@ -263,6 +264,26 @@ def _advanced_pitching_row(stat: AdvancedPitchingStat) -> dict:
     }
 
 
+def _fielding_row(stat: FieldingStat) -> dict:
+    return {
+        "season": stat.season,
+        "team": stat.team_name or stat.team_no,
+        "position": stat.position,
+        "games": stat.games,
+        "chances": stat.chances,
+        "putouts": stat.putouts,
+        "assists": stat.assists,
+        "errors": stat.errors,
+        "double_plays": stat.double_plays,
+        "triple_plays": stat.triple_plays,
+        "passed_balls": stat.passed_balls,
+        "caught_stealing": stat.caught_stealing,
+        "stolen_bases_allowed": stat.stolen_bases_allowed,
+        "caught_stealing_pct": _optional_number(stat.caught_stealing_pct),
+        "fielding_pct": _optional_number(stat.fielding_pct),
+    }
+
+
 def _money(value) -> float | None:
     return float(value) if value is not None else None
 
@@ -322,6 +343,37 @@ def _advanced_stats_rows(
     return [serializer(stat) for stat in queryset]
 
 
+def _fielding_positions(position: str) -> tuple[str, ...]:
+    if position == "OF":
+        return ("OF", "LF", "CF", "RF")
+    if position == "IF":
+        return ("IF", "1B", "2B", "3B", "SS")
+    return (position,)
+
+
+def _fielding_stats_rows(
+    player: Player,
+    start_year: int | None = None,
+    end_year: int | None = None,
+    limit: int | None = None,
+):
+    if not player.position or player.position == "DH":
+        return []
+
+    queryset = FieldingStat.objects.filter(
+        player=player,
+        position__in=_fielding_positions(player.position),
+    )
+    if start_year is not None:
+        queryset = queryset.filter(season__gte=start_year)
+    if end_year is not None:
+        queryset = queryset.filter(season__lte=end_year)
+    queryset = queryset.order_by("-season", "position", "team_no")
+    if limit:
+        queryset = queryset[:limit]
+    return [_fielding_row(stat) for stat in queryset]
+
+
 def _training_stat_windows(player: Player, role: str, start_year: int, end_year: int) -> list[dict]:
     windows = []
     contracts = ContractSalary.objects.filter(
@@ -344,6 +396,11 @@ def _training_stat_windows(player: Player, role: str, start_year: int, end_year:
                 "advanced_stats": _advanced_stats_rows(
                     player,
                     role,
+                    start_year=history_start,
+                    end_year=history_end,
+                ),
+                "fielding_stats": _fielding_stats_rows(
+                    player,
                     start_year=history_start,
                     end_year=history_end,
                 ),
@@ -395,6 +452,7 @@ def player_stats_api(request):
         else:
             player_data["stats"] = _stats_rows(player, role, limit=12)
             player_data["advanced_stats"] = _advanced_stats_rows(player, role, limit=12)
+            player_data["fielding_stats"] = _fielding_stats_rows(player, limit=12)
             player_data["contracts"] = [
                 _contract_row(contract)
                 for contract in ContractSalary.objects.filter(player=player)
