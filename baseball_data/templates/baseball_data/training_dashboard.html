@@ -483,6 +483,11 @@
           </div>
 
           <div class="control-group">
+            <label for="trainingPosition">守位</label>
+            <select id="trainingPosition"></select>
+          </div>
+
+          <div class="control-group">
             <label for="playerSearch">已有合約球員</label>
             <input id="playerSearch" type="search" placeholder="輸入球員姓名或球隊關鍵字">
             <div id="playerList" class="player-list" aria-live="polite"></div>
@@ -575,6 +580,7 @@
   <script>
     const state = {
       role: "hitter",
+      position: "",
       players: new Map(),
       visiblePlayerIds: [],
       selectedPlayerIds: new Set(),
@@ -604,6 +610,7 @@
     const trainingPage = document.getElementById("trainingPage");
     const queryPage = document.getElementById("queryPage");
     const playerSearch = document.getElementById("playerSearch");
+    const trainingPosition = document.getElementById("trainingPosition");
     const playerList = document.getElementById("playerList");
     const selectAllBtn = document.getElementById("selectAllBtn");
     const clearPlayersBtn = document.getElementById("clearPlayersBtn");
@@ -669,8 +676,16 @@
     }
 
     async function loadFeatures() {
-      const data = await fetchJson(`/api/features/?role=${state.role}`);
+      const params = new URLSearchParams({ role: state.role, position: state.position });
+      const data = await fetchJson(`/api/features/?${params.toString()}`);
       state.features = data.features;
+      const allLabel = state.role === "pitcher" ? "全部投手" : "全部野手守位";
+      trainingPosition.innerHTML = `<option value="">${allLabel}</option>` + data.positions.map((position) => `
+        <option value="${position.value}" ${state.position === position.value ? "selected" : ""}>
+          ${position.value} · ${position.label}
+        </option>
+      `).join("");
+      trainingPosition.disabled = state.role === "pitcher";
       const defaults = new Set(defaultFeatures[state.role]);
       featureList.innerHTML = state.features.map((feature) => `
         <label class="option-row">
@@ -691,6 +706,7 @@
     async function loadPlayers() {
       const params = new URLSearchParams({
         role: state.role,
+        position: state.position,
         q: playerSearch.value.trim(),
         start_year: startYear.value,
         end_year: endYear.value,
@@ -1157,6 +1173,7 @@
           },
           body: JSON.stringify({
             role: state.role,
+            position: state.position,
             player_ids: [...state.selectedPlayerIds],
             features: selectedFeatures(),
             start_year: Number(startYear.value),
@@ -1174,6 +1191,7 @@
 
     async function setRole(role) {
       state.role = role;
+      state.position = role === "pitcher" ? "P" : "";
       state.selectedPlayerIds.clear();
       state.players.clear();
       state.visiblePlayerIds = [];
@@ -1184,6 +1202,21 @@
       await loadPlayers();
       await updateSelectionPreview();
     }
+
+    trainingPosition.addEventListener("change", async () => {
+      state.position = trainingPosition.value;
+      state.selectedPlayerIds.clear();
+      state.players.clear();
+      state.visiblePlayerIds = [];
+      state.previewPage = 1;
+      try {
+        await loadFeatures();
+        await loadPlayers();
+        await updateSelectionPreview();
+      } catch (error) {
+        setMessage(error.message, "error");
+      }
+    });
 
     let searchTimer = null;
     playerSearch.addEventListener("input", () => {

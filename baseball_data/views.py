@@ -6,7 +6,7 @@ from django.shortcuts import render
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
-from baseball_data.ml.training import get_feature_options, train_salary_model
+from baseball_data.ml.training import get_feature_options, get_position_options, train_salary_model
 from baseball_data.models import BattingStat, ContractSalary, PitchingStat, Player, Team
 
 
@@ -26,9 +26,19 @@ def feature_options_api(request):
     目的：前端切換角色時動態更新 feature 勾選清單。
     """
     role = request.GET.get("role", "hitter")
+    position = request.GET.get("position", "").strip().upper()
     if role not in {"hitter", "pitcher"}:
         return JsonResponse({"error": "role must be hitter or pitcher"}, status=400)
-    return JsonResponse({"features": get_feature_options(role)})
+    position_options = get_position_options(role)
+    allowed_positions = {option["value"] for option in position_options}
+    if position and position not in allowed_positions:
+        return JsonResponse({"error": "position is not valid for the selected role"}, status=400)
+    return JsonResponse(
+        {
+            "features": get_feature_options(role, position),
+            "positions": position_options,
+        }
+    )
 
 
 @require_GET
@@ -38,6 +48,7 @@ def contract_players_api(request):
     目的：支援下拉/關鍵字選取訓練樣本。
     """
     role = request.GET.get("role", "hitter")
+    position = request.GET.get("position", "").strip().upper()
     query = request.GET.get("q", "").strip()
     try:
         start_year = int(request.GET.get("start_year") or 2010)
@@ -47,6 +58,9 @@ def contract_players_api(request):
 
     if role not in {"hitter", "pitcher"}:
         return JsonResponse({"error": "role must be hitter or pitcher"}, status=400)
+    allowed_positions = {option["value"] for option in get_position_options(role)}
+    if position and position not in allowed_positions:
+        return JsonResponse({"error": "position is not valid for the selected role"}, status=400)
     if start_year > end_year:
         return JsonResponse({"error": "start_year must be earlier than or equal to end_year"}, status=400)
 
@@ -70,6 +84,8 @@ def contract_players_api(request):
         players = players.filter(position="P")
     else:
         players = players.exclude(position="P")
+        if position:
+            players = players.filter(position=position)
 
     if query:
         players = players.filter(
@@ -323,6 +339,7 @@ def train_salary_model_api(request):
         return JsonResponse({"error": "Invalid JSON payload"}, status=400)
 
     role = payload.get("role", "hitter")
+    position = str(payload.get("position", "")).strip().upper()
     player_ids = [int(value) for value in payload.get("player_ids", []) if str(value).isdigit()]
     features = [str(value) for value in payload.get("features", [])]
     try:
@@ -333,6 +350,9 @@ def train_salary_model_api(request):
 
     if role not in {"hitter", "pitcher"}:
         return JsonResponse({"error": "role must be hitter or pitcher"}, status=400)
+    allowed_positions = {option["value"] for option in get_position_options(role)}
+    if position and position not in allowed_positions:
+        return JsonResponse({"error": "position is not valid for the selected role"}, status=400)
     if not player_ids:
         return JsonResponse({"error": "請至少選擇一位已有合約的球員"}, status=400)
     if start_year > end_year:
@@ -345,6 +365,7 @@ def train_salary_model_api(request):
             selected_features=features,
             start_year=start_year,
             end_year=end_year,
+            position=position,
         )
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)

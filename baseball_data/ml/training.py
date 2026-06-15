@@ -45,7 +45,7 @@ HITTER_FEATURES = {
     "rbi": FeatureSpec("rbi", "RBI", "打點，會受棒次與隊友影響，但仍可反映產能。", True, 80),
     "stolen_bases": FeatureSpec("stolen_bases", "SB", "盜壘，速度型球員可加分，但通常不如 OPS+/WAR 穩定。", True, 20),
     "fielding_pct": FeatureSpec("fielding_pct", "守備率", "簽約年前五年守備率，缺少守備資料時會以 0 補入，需搭配守位一起解讀。", True, 0.980, source="fielding", default_value=0.0),
-    "caught_stealing_pct": FeatureSpec("caught_stealing_pct", "捕手阻殺率", "捕手阻殺率，非捕手或沒有盜壘嘗試資料時會以 0 補入。", True, 0.250, source="catcher_fielding", default_value=0.0),
+    "caught_stealing_pct": FeatureSpec("caught_stealing_pct", "捕手阻殺率", "捕手簽約年前五年的阻殺率；沒有盜壘嘗試資料時會以 0 補入。", True, 0.250, source="catcher_fielding", default_value=0.0),
     "position": FeatureSpec("position", "守位", "以 one-hot 類別欄位表示球員守位，協助模型區分不同守備位置的薪資市場。", None, 1, source="position", strategy="one_hot", direction_label="類別欄位"),
 }
 
@@ -63,6 +63,21 @@ PITCHER_FEATURES = {
 }
 
 HITTER_POSITION_FEATURES = ("C", "1B", "2B", "3B", "SS", "LF", "CF", "RF", "OF", "IF", "DH")
+PITCHER_POSITION_FEATURES = ("P",)
+POSITION_LABELS = {
+    "P": "投手",
+    "C": "捕手",
+    "1B": "一壘手",
+    "2B": "二壘手",
+    "3B": "三壘手",
+    "SS": "游擊手",
+    "LF": "左外野手",
+    "CF": "中外野手",
+    "RF": "右外野手",
+    "OF": "外野手",
+    "IF": "內野手",
+    "DH": "指定打擊",
+}
 
 TARGETS = {
     "total_value": {
@@ -80,11 +95,29 @@ TARGETS = {
 }
 
 
-def get_feature_specs(role: str) -> dict[str, FeatureSpec]:
-    return PITCHER_FEATURES if role == "pitcher" else HITTER_FEATURES
+def get_position_options(role: str) -> list[dict]:
+    """回傳訓練頁可用的守位篩選選項。"""
+    positions = PITCHER_POSITION_FEATURES if role == "pitcher" else HITTER_POSITION_FEATURES
+    return [{"value": position, "label": POSITION_LABELS[position]} for position in positions]
 
 
-def get_feature_options(role: str) -> list[dict]:
+def get_feature_specs(role: str, position: str | None = None) -> dict[str, FeatureSpec]:
+    if role == "pitcher":
+        return PITCHER_FEATURES
+    if position is None:
+        return HITTER_FEATURES
+
+    specs = dict(HITTER_FEATURES)
+    if position != "C":
+        specs.pop("caught_stealing_pct", None)
+    if position == "DH":
+        specs.pop("fielding_pct", None)
+    if position:
+        specs.pop("position", None)
+    return specs
+
+
+def get_feature_options(role: str, position: str = "") -> list[dict]:
     """
     功能：回傳前端可選 feature 清單。
     目的：讓投手/野手使用不同的合理欄位。
@@ -100,7 +133,7 @@ def get_feature_options(role: str) -> list[dict]:
             "good_value": spec.good_value,
             "unit": spec.unit,
         }
-        for key, spec in get_feature_specs(role).items()
+        for key, spec in get_feature_specs(role, position).items()
     ]
 
 
@@ -302,7 +335,13 @@ def _feature_vector(
     return values, columns
 
 
-def _contract_queryset(role: str, player_ids: list[int], start_year: int, end_year: int):
+def _contract_queryset(
+    role: str,
+    player_ids: list[int],
+    start_year: int,
+    end_year: int,
+    position: str = "",
+):
     queryset = ContractSalary.objects.select_related("player", "team").filter(
         signing_year__gte=start_year,
         signing_year__lte=end_year,
@@ -315,6 +354,8 @@ def _contract_queryset(role: str, player_ids: list[int], start_year: int, end_ye
         queryset = queryset.filter(player__position="P")
     else:
         queryset = queryset.exclude(player__position="P")
+        if position:
+            queryset = queryset.filter(player__position=position)
     return queryset.order_by("signing_year", "season", "player__last_name", "player__first_name")
 
 
@@ -324,12 +365,13 @@ def build_training_dataset(
     selected_features: list[str],
     start_year: int = MIN_YEAR,
     end_year: int = MAX_YEAR,
+    position: str = "",
 ) -> dict:
     """
     功能：建立合約薪資模型訓練資料。
     目的：每份合約用簽約年前五年成績作為 feature，合約總值/年限/AAV 作為 target。
     """
-    specs = get_feature_specs(role)
+    specs = get_feature_specs(role, position)
     unknown = [feature for feature in selected_features if feature not in specs]
     if unknown:
         raise ValueError(f"不支援的 feature: {', '.join(unknown)}")
@@ -342,7 +384,7 @@ def build_training_dataset(
     skipped = []
     feature_columns = None
 
-    for contract in _contract_queryset(role, player_ids, start_year, end_year):
+    for contract in _contract_queryset(role, player_ids, start_year, end_year, position=position):
         contract_year = _contract_model_year(contract)
         targets = _contract_targets(contract)
         if not targets:
@@ -616,12 +658,20 @@ def train_salary_model(
     start_year: int = MIN_YEAR,
     end_year: int = MAX_YEAR,
     random_state: int = 42,
+    position: str = "",
 ) -> dict:
     """
     功能：訓練隨機森林合約薪資模型。
     目的：回傳模型評估、欄位說明、樣本資訊與改善建議給前端。
     """
-    dataset = build_training_dataset(role, player_ids, selected_features, start_year, end_year)
+    dataset = build_training_dataset(
+        role,
+        player_ids,
+        selected_features,
+        start_year,
+        end_year,
+        position=position,
+    )
     sample_count = len(dataset["X"])
     if sample_count < 2:
         raise ValueError("可訓練樣本少於 2 筆，請先補更多合約與前五年成績資料")
@@ -681,6 +731,7 @@ def train_salary_model(
 
     return {
         "role": role,
+        "position": position,
         "sample_count": sample_count,
         "evaluation_mode": evaluation_mode,
         "history_years": HISTORY_YEARS,
