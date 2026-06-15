@@ -19,6 +19,24 @@ from baseball_data.models import (
 )
 
 
+CAREER_STATUS_LABELS = {
+    Player.CareerStatus.ACTIVE: "現役",
+    Player.CareerStatus.HISTORICAL: "歷史球員",
+    Player.CareerStatus.UNKNOWN: "狀態未知",
+}
+
+
+def _career_status_filter(request) -> str:
+    return request.GET.get("career_status", "").strip().upper()
+
+
+def _career_status_error(career_status: str) -> JsonResponse | None:
+    allowed = {Player.CareerStatus.ACTIVE, Player.CareerStatus.HISTORICAL}
+    if career_status and career_status not in allowed:
+        return JsonResponse({"error": "career_status must be ACTIVE or HISTORICAL"}, status=400)
+    return None
+
+
 @ensure_csrf_cookie
 def training_dashboard(request):
     """
@@ -58,6 +76,7 @@ def contract_players_api(request):
     """
     role = request.GET.get("role", "hitter")
     position = request.GET.get("position", "").strip().upper()
+    career_status = _career_status_filter(request)
     query = request.GET.get("q", "").strip()
     try:
         start_year = int(request.GET.get("start_year") or 2010)
@@ -67,6 +86,9 @@ def contract_players_api(request):
 
     if role not in {"hitter", "pitcher"}:
         return JsonResponse({"error": "role must be hitter or pitcher"}, status=400)
+    career_status_error = _career_status_error(career_status)
+    if career_status_error:
+        return career_status_error
     allowed_positions = {option["value"] for option in get_position_options(role)}
     if position and position not in allowed_positions:
         return JsonResponse({"error": "position is not valid for the selected role"}, status=400)
@@ -95,6 +117,8 @@ def contract_players_api(request):
         players = players.exclude(position="P")
         if position:
             players = players.filter(position=position)
+    if career_status:
+        players = players.filter(career_status=career_status)
 
     if query:
         players = players.filter(
@@ -109,6 +133,8 @@ def contract_players_api(request):
             "name": str(player),
             "position": player.position,
             "team": player.team.name if player.team else "",
+            "career_status": player.career_status,
+            "career_status_label": CAREER_STATUS_LABELS[player.career_status],
             "contract_count": player.contract_count,
         }
         for player in players.order_by("last_name", "first_name")[:100]
@@ -147,6 +173,11 @@ def player_search_api(request):
     query = request.GET.get("q", "").strip()
     team_id = request.GET.get("team_id", "").strip()
     position = request.GET.get("position", "").strip()
+    career_status = _career_status_filter(request)
+
+    career_status_error = _career_status_error(career_status)
+    if career_status_error:
+        return career_status_error
 
     players = Player.objects.filter(league="MLB").select_related("team").annotate(
         contract_count=Count("contract_salaries", distinct=True),
@@ -157,6 +188,8 @@ def player_search_api(request):
         players = players.filter(team_id=int(team_id))
     if position:
         players = players.filter(position=position)
+    if career_status:
+        players = players.filter(career_status=career_status)
     if query:
         players = players.filter(
             Q(first_name__icontains=query)
@@ -170,6 +203,8 @@ def player_search_api(request):
             "name": str(player),
             "position": player.position,
             "team": player.team.name if player.team else "",
+            "career_status": player.career_status,
+            "career_status_label": CAREER_STATUS_LABELS[player.career_status],
             "contract_count": player.contract_count,
             "stat_count": player.pitching_count if player.position == "P" else player.batting_count,
         }
@@ -446,6 +481,8 @@ def player_stats_api(request):
             "name": str(player),
             "position": player.position,
             "team": player.team.name if player.team else "",
+            "career_status": player.career_status,
+            "career_status_label": CAREER_STATUS_LABELS[player.career_status],
         }
         if mode == "training":
             player_data["stat_windows"] = _training_stat_windows(player, role, start_year, end_year)

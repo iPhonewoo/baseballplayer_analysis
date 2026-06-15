@@ -15,7 +15,7 @@
 
 ### `baseball_data/management/commands/sync_mlb_players.py`
 
-同步 MLB 官方 StatsAPI 的球員與年度成績。會建立或更新 `Player`、`Team`、`Nationality`，並寫入一般打擊、投球、守備資料，以及官方 `seasonAdvanced` 的打者與投手進階數據。
+同步 MLB 官方 StatsAPI 的球員與年度成績。會建立或更新 `Player`、`Team`、`Nationality`，保存球員生日、主要守位與現役狀態，並寫入一般打擊、投球、守備資料，以及官方 `seasonAdvanced` 的打者與投手進階數據。
 
 ### `baseball_data/management/commands/import_cpbl_players.py`
 
@@ -33,7 +33,7 @@
 
 ### `baseball_data/crawler/fetch_mlb_statsapi.py`
 
-MLB 官方 StatsAPI 匯入器。負責抓取 `season` 一般年度成績、`seasonAdvanced` 進階年度成績與球員生日資料，並以 `update_or_create` 寫入 Django models，因此重跑會更新既有資料而不會新增重複列。
+MLB 官方 StatsAPI 匯入器。負責抓取 `season` 一般年度成績、`seasonAdvanced` 進階年度成績，以及球員生日、主要守位與 `active` 狀態，並以 `update_or_create` 寫入 Django models，因此重跑會更新既有資料而不會新增重複列。
 
 ### `baseball_data/crawler/fetch_cpbl_players.py`
 
@@ -79,7 +79,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 
 ### `baseball_data/views.py`
 
-提供訓練模型頁面與 API。前端可以依守位選擇已有合約的球員與對應 feature，並送出訓練請求；球員查詢會依球員守位顯示一般、官方進階與守備年度數據。
+提供訓練模型頁面與 API。前端可以依守位及現役／歷史狀態選擇已有合約的球員與對應 feature，並送出訓練請求；球員查詢也可依狀態篩選，並顯示一般、官方進階與守備年度數據。
 
 主要 API：
 
@@ -132,6 +132,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 - `team`：目前球隊。
 - `nationality`：國籍。
 - `birth_date`：生日，薪資模型會用它推算簽約年年齡。
+- `career_status`：球員狀態，分為 `ACTIVE`、`HISTORICAL`、`UNKNOWN`；舊資料預設為 `UNKNOWN`，重新同步 MLB profile 後更新。
 - `reference_url`：資料來源識別。
 - `league`：所屬聯盟。
 

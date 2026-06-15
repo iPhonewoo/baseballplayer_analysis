@@ -361,7 +361,8 @@ class ImporterExecutionTests(TestCase):
 
         self.assertEqual(summary["players"], 1)
         self.assertEqual(summary["created"], 1)
-        self.assertTrue(Player.objects.filter(first_name="王小明", league="CPBL").exists())
+        player = Player.objects.get(first_name="王小明", league="CPBL")
+        self.assertEqual(player.career_status, Player.CareerStatus.UNKNOWN)
 
     @patch("baseball_data.crawler.fetch_mlb_statsapi.time.sleep")
     @patch("baseball_data.crawler.fetch_mlb_statsapi.requests.Session")
@@ -408,6 +409,7 @@ class ImporterExecutionTests(TestCase):
                             "id": 3001,
                             "fullName": "Api Hitter",
                             "birthDate": "2000-06-14",
+                            "active": True,
                             "primaryPosition": {"name": "Shortstop"},
                         }
                     ]
@@ -452,6 +454,7 @@ class ImporterExecutionTests(TestCase):
                             "id": 3002,
                             "fullName": "Api Pitcher",
                             "birthDate": "1998-03-22",
+                            "active": False,
                             "primaryPosition": {"code": "1", "name": "Pitcher"},
                         }
                     ]
@@ -471,12 +474,14 @@ class ImporterExecutionTests(TestCase):
         self.assertEqual(batting.ops, Decimal("0.930"))
         self.assertEqual(batting.player.position, "SS")
         self.assertEqual(batting.player.birth_date, date(2000, 6, 14))
+        self.assertEqual(batting.player.career_status, Player.CareerStatus.ACTIVE)
         self.assertEqual(batting.team_no, "119")
         self.assertLessEqual(len(batting.team_no), 20)
         self.assertEqual(batting.team_name, "Los Angeles Dodgers")
         self.assertEqual(pitching.era, Decimal("3.200"))
         self.assertEqual(pitching.player.position, "P")
         self.assertEqual(pitching.player.birth_date, date(1998, 3, 22))
+        self.assertEqual(pitching.player.career_status, Player.CareerStatus.HISTORICAL)
         self.assertEqual(pitching.team_no, "136")
         self.assertLessEqual(len(pitching.team_no), 20)
         self.assertEqual(pitching.team_name, "Seattle Mariners")
@@ -484,7 +489,7 @@ class ImporterExecutionTests(TestCase):
     @patch("baseball_data.crawler.fetch_mlb_statsapi.time.sleep")
     @patch("baseball_data.crawler.fetch_mlb_statsapi.requests.Session")
     def test_import_statsapi_advanced_stats_updates_without_duplicates(self, mock_session_class, mock_sleep):
-        def advanced_responses(hitter_babip: str, pitcher_whiff: str):
+        def advanced_responses(hitter_babip: str, pitcher_whiff: str, active: bool):
             return [
                 FakeResponse(
                     json_data={
@@ -512,6 +517,7 @@ class ImporterExecutionTests(TestCase):
                         "people": [{
                             "id": 4101,
                             "fullName": "Advanced Hitter",
+                            "active": active,
                             "primaryPosition": {"name": "Shortstop"},
                         }]
                     }
@@ -542,6 +548,7 @@ class ImporterExecutionTests(TestCase):
                         "people": [{
                             "id": 4102,
                             "fullName": "Advanced Pitcher",
+                            "active": active,
                             "primaryPosition": {"name": "Pitcher"},
                         }]
                     }
@@ -549,9 +556,9 @@ class ImporterExecutionTests(TestCase):
             ]
 
         first_session = Mock()
-        first_session.get.side_effect = advanced_responses(".310", ".302")
+        first_session.get.side_effect = advanced_responses(".310", ".302", True)
         second_session = Mock()
-        second_session.get.side_effect = advanced_responses(".325", ".318")
+        second_session.get.side_effect = advanced_responses(".325", ".318", False)
         mock_session_class.side_effect = [first_session, second_session]
 
         first_summary = import_statsapi_mlb_stats(
@@ -582,6 +589,10 @@ class ImporterExecutionTests(TestCase):
         self.assertEqual(AdvancedBattingStat.objects.get().isolated_power, Decimal("0.2450"))
         self.assertEqual(AdvancedPitchingStat.objects.get().whiff_percentage, Decimal("0.3180"))
         self.assertEqual(AdvancedPitchingStat.objects.get().strikeouts_per_nine, Decimal("10.4500"))
+        self.assertEqual(
+            set(Player.objects.values_list("career_status", flat=True)),
+            {Player.CareerStatus.HISTORICAL},
+        )
         self.assertEqual(
             first_session.get.call_args_list[0].kwargs["params"]["stats"],
             "seasonAdvanced",
@@ -1603,6 +1614,48 @@ class TrainingViewTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([player["name"] for player in response.json()["players"]], ["Will Smith"])
 
+    def test_contract_players_api_filters_by_career_status(self):
+        nationality = Nationality.objects.create(name="United States", code="US")
+        team = Team.objects.create(name="Los Angeles Dodgers")
+        active = Player.objects.create(
+            first_name="Active",
+            last_name="Player",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            career_status=Player.CareerStatus.ACTIVE,
+            reference_url="mlbstatsapi://player/700001-status",
+        )
+        historical = Player.objects.create(
+            first_name="Historical",
+            last_name="Player",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            career_status=Player.CareerStatus.HISTORICAL,
+            reference_url="mlbstatsapi://player/700002-status",
+        )
+        for player in (active, historical):
+            ContractSalary.objects.create(
+                player=player,
+                team=team,
+                season=2025,
+                signing_year=2025,
+                salary=Decimal("1000000.00"),
+                currency="USD",
+            )
+
+        response = self.client.get(
+            "/api/contract-players/?role=hitter&career_status=ACTIVE&start_year=2025&end_year=2025"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        players = response.json()["players"]
+        self.assertEqual([player["name"] for player in players], ["Active Player"])
+        self.assertEqual(players[0]["career_status_label"], "現役")
+
     def test_contract_players_api_filters_by_signing_year_range(self):
         nationality = Nationality.objects.create(name="United States", code="US")
         team = Team.objects.create(name="Kansas City Royals")
@@ -1936,6 +1989,37 @@ class TrainingViewTests(TestCase):
         self.assertEqual(len(players), 1)
         self.assertEqual(players[0]["name"], "Bobby Witt Jr.")
 
+    def test_player_search_api_filters_by_historical_status(self):
+        nationality = Nationality.objects.create(name="United States", code="US")
+        team = Team.objects.create(name="Kansas City Royals")
+        Player.objects.create(
+            first_name="Active",
+            last_name="Shortstop",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            career_status=Player.CareerStatus.ACTIVE,
+            reference_url="mlbstatsapi://player/710001-status",
+        )
+        Player.objects.create(
+            first_name="Former",
+            last_name="Shortstop",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            career_status=Player.CareerStatus.HISTORICAL,
+            reference_url="mlbstatsapi://player/710002-status",
+        )
+
+        response = self.client.get("/api/player-search/?position=SS&career_status=HISTORICAL")
+
+        self.assertEqual(response.status_code, 200)
+        players = response.json()["players"]
+        self.assertEqual([player["name"] for player in players], ["Former Shortstop"])
+        self.assertEqual(players[0]["career_status_label"], "歷史球員")
+
     def test_player_filter_options_api_returns_mlb_teams_and_positions(self):
         nationality = Nationality.objects.create(name="United States", code="US")
         team = Team.objects.create(name="Kansas City Royals")
@@ -1966,6 +2050,8 @@ class TrainingViewTests(TestCase):
         content = response.content.decode()
         self.assertIn("Feature 重要度", content)
         self.assertIn('id="trainingPosition"', content)
+        self.assertIn('id="trainingCareerStatus"', content)
+        self.assertIn('id="queryCareerStatus"', content)
         self.assertIn("年度守備成績", content)
         self.assertIn("overflow-x: scroll", content)
         self.assertIn("previewPageSize: 2", content)
