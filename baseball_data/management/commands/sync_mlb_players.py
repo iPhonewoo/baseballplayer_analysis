@@ -1,10 +1,44 @@
 """
-Django command：匯入 MLB 官方 StatsAPI 的年度球員成績。
+Django command：同步 MLB 官方 StatsAPI 的年度球員成績。
 
 用途：
-- 呼叫 baseball_data.crawler.fetch_mlb_statsapi。
-- 匯入 MLB 打擊、投球與守備年度資料。
-- 建立或更新 Player、Team、Nationality、BattingStat、PitchingStat、FieldingStat。
+- 使用 MLB 官方 StatsAPI 匯入年度打擊、投球、守備與 seasonAdvanced 進階成績。
+- 建立或更新 Player、一般年度成績、AdvancedBattingStat 與 AdvancedPitchingStat。
+- 依球員 profile 補上生日與主要守位，讓薪資模型可使用年齡與守位 feature。
+- 匯入完成後預設重算 OPS+ 與 ERA+。
+
+常用操作：
+- 匯入 MLB 2010 到 2026 年全部一般與進階年度成績，並重算 OPS+ 與 ERA+：
+  python manage.py sync_mlb_players --data-source statsapi --with-stats --source both --start-year 2010 --end-year 2026
+  實際來源：MLB StatsAPI season、seasonAdvanced 與 people endpoint
+- 只匯入 MLB 2010 到 2026 年打者一般與進階成績：
+  python manage.py sync_mlb_players --data-source statsapi --with-stats --source batting --start-year 2010 --end-year 2026
+  實際來源：MLB StatsAPI hitting season、seasonAdvanced 與 people endpoint
+- 只匯入 MLB 2010 到 2026 年投手一般與進階成績：
+  python manage.py sync_mlb_players --data-source statsapi --with-stats --source pitching --start-year 2010 --end-year 2026
+  實際來源：MLB StatsAPI pitching season、seasonAdvanced 與 people endpoint
+- 只匯入 MLB 2010 到 2026 年打者進階成績：
+  python manage.py sync_mlb_players --data-source statsapi --source advanced-batting --start-year 2010 --end-year 2026
+- 只匯入 MLB 2010 到 2026 年投手進階成績：
+  python manage.py sync_mlb_players --data-source statsapi --source advanced-pitching --start-year 2010 --end-year 2026
+- 只匯入 MLB 2010 到 2026 年打者與投手進階成績：
+  python manage.py sync_mlb_players --data-source statsapi --source advanced --start-year 2010 --end-year 2026
+- 只匯入 MLB 2010 到 2026 年守備成績：
+  python manage.py sync_mlb_players --data-source statsapi --with-stats --source fielding --start-year 2010 --end-year 2026
+  實際來源：MLB StatsAPI fielding stats endpoint 與 people endpoint
+- 匯入 MLB 2005 到 2026 年全部年度成績，用來增加較早期合約球員的 Player 對應率：
+  python manage.py sync_mlb_players --data-source statsapi --with-stats --source both --start-year 2005 --end-year 2026
+  實際來源：MLB StatsAPI stats endpoint 與 people endpoint
+- 匯入 MLB 2010 到 2026 年全部年度成績，但先不重算 OPS+ 與 ERA+：
+  python manage.py sync_mlb_players --data-source statsapi --with-stats --source both --start-year 2010 --end-year 2026 --skip-advanced-recalc
+  實際來源：MLB StatsAPI stats endpoint 與 people endpoint
+
+注意：
+- 預設來源只有官方 StatsAPI，不需要手動輸入網址。
+- --with-stats 目前只是相容舊指令；StatsAPI 流程本來就會匯入年度成績。
+- `both` 會同步一般打擊、一般投球、守備、打者進階與投手進階；若只要舊版一般資料可用 `standard`。
+- 全量 2010 到 2026 會跑比較久，因為每一年會抓五種統計與球員 profile。
+- 若合約 CSV 匯入時出現 player not found，可把 start-year 往前，例如 2005，增加舊球員被匯入的機率。
 """
 
 from django.core.management.base import BaseCommand
@@ -14,7 +48,7 @@ from baseball_data.ml.advanced_stats import recalculate_advanced_stats
 
 
 class Command(BaseCommand):
-    help = "Import MLB yearly stats from the official StatsAPI."
+    help = "Sync MLB players and yearly stats from the official StatsAPI."
 
     def add_arguments(self, parser):
         """
@@ -29,7 +63,16 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--source",
-            choices=("both", "batting", "pitching", "fielding"),
+            choices=(
+                "both",
+                "standard",
+                "batting",
+                "pitching",
+                "fielding",
+                "advanced",
+                "advanced-batting",
+                "advanced-pitching",
+            ),
             default="both",
             help="Stats type to import.",
         )
@@ -84,9 +127,6 @@ class Command(BaseCommand):
         功能：執行 MLB 球員匯入。
         目的：呼叫 StatsAPI 匯入流程並輸出建立、更新與成績列數。
         """
-        if not options["with_stats"]:
-            self.stdout.write(self.style.WARNING("StatsAPI source imports yearly stats; --with-stats is optional."))
-
         progress_callback = None
         if not options["no_progress"] and options["verbosity"] > 0:
             progress_callback = self._print_progress
@@ -94,15 +134,28 @@ class Command(BaseCommand):
         summary = import_statsapi_mlb_stats(
             start_year=options["start_year"],
             end_year=options["end_year"],
-            include_batting=options["source"] in {"both", "batting"},
-            include_pitching=options["source"] in {"both", "pitching"},
-            include_fielding=options["source"] in {"both", "fielding"},
+            include_batting=options["source"] in {"both", "standard", "batting"},
+            include_pitching=options["source"] in {"both", "standard", "pitching"},
+            include_fielding=options["source"] in {"both", "standard", "fielding"},
+            include_advanced_batting=options["source"] in {
+                "both",
+                "batting",
+                "advanced",
+                "advanced-batting",
+            },
+            include_advanced_pitching=options["source"] in {
+                "both",
+                "pitching",
+                "advanced",
+                "advanced-pitching",
+            },
             limit=options["limit"],
             sleep_seconds=options["sleep"],
             profile_batch_size=options["profile_batch_size"],
             progress_callback=progress_callback,
         )
-        if not options["skip_advanced_recalc"]:
+        should_recalculate = options["source"] in {"both", "standard", "batting", "pitching"}
+        if should_recalculate and not options["skip_advanced_recalc"]:
             try:
                 summary["advanced_stats"] = recalculate_advanced_stats(
                     start_year=options["start_year"],
@@ -135,6 +188,8 @@ class Command(BaseCommand):
                 f"{summary['batting']} batting rows, "
                 f"{summary['pitching']} pitching rows, "
                 f"{summary['fielding']} fielding rows, "
+                f"{summary.get('advanced_batting', 0)} advanced batting rows, "
+                f"{summary.get('advanced_pitching', 0)} advanced pitching rows, "
                 f"{summary.get('profile_requests', 0)} profile requests."
             )
         )

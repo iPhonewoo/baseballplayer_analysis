@@ -4,5 +4,7 @@ from .player import Player
 from .game import Game
 from .batting import BattingStat
 from .pitching import PitchingStat
+from .advanced_batting import AdvancedBattingStat
+from .advanced_pitching import AdvancedPitchingStat
 from .fielding import FieldingStat
 from .contract import ContractSalary

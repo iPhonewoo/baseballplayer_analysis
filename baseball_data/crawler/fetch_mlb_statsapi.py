@@ -2,21 +2,22 @@
 MLB 官方 Stats API 年度成績匯入器。
 
 用途：
-- 使用 MLB 官方 JSON API 匯入年度打擊、投球與守備資料。
+- 使用 MLB 官方 JSON API 匯入年度打擊、投球、守備與 seasonAdvanced 進階資料。
 - 作為目前 MLB 年度成績的主要穩定來源。
-- 寫入 Player、Team、Nationality、BattingStat、PitchingStat、FieldingStat。
+- 寫入 Player、Team、Nationality、一般年度成績與打者/投手進階年度成績。
 
 常用操作：
 - 小量測試：
-  python manage.py import_mlb_players --data-source statsapi --with-stats --start-year 2024 --end-year 2024 --limit 5
+  python manage.py sync_mlb_players --data-source statsapi --with-stats --start-year 2024 --end-year 2024 --limit 5
 - 匯入 2010-2026：
-  python manage.py import_mlb_players --data-source statsapi --with-stats --start-year 2010 --end-year 2026
+  python manage.py sync_mlb_players --data-source statsapi --with-stats --start-year 2010 --end-year 2026
 - 只匯入打擊：
-  python manage.py import_mlb_players --data-source statsapi --source batting --with-stats --start-year 2024 --end-year 2024
+  python manage.py sync_mlb_players --data-source statsapi --source batting --with-stats --start-year 2024 --end-year 2024
 
 注意：
 - MLB Stats API 是官方 JSON 資料源，穩定度通常比 HTML 爬蟲好。
-- 官方 season stats 不提供 OPS+、ERA+、WAR；OPS+/ERA+ 會由專案重算，WAR 需其他資料源補齊。
+- 官方 seasonAdvanced 提供 BABIP、ISO、K/9、BB/9、Whiff% 等，但不提供 WAR。
+- OPS+/ERA+ 仍由專案重算，WAR 需其他資料源補齊。
 """
 
 import time
@@ -25,8 +26,18 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 import requests
+from django.db import connection
 
-from baseball_data.models import BattingStat, FieldingStat, Nationality, PitchingStat, Player, Team
+from baseball_data.models import (
+    AdvancedBattingStat,
+    AdvancedPitchingStat,
+    BattingStat,
+    FieldingStat,
+    Nationality,
+    PitchingStat,
+    Player,
+    Team,
+)
 from baseball_data.crawler.utils import get_or_create_nationality, short_code
 
 
@@ -68,6 +79,16 @@ POSITION_NAME_MAP = {
 }
 
 
+def _ensure_model_table(model) -> None:
+    """在發送 MLB 請求前確認 migration 已建立目標資料表。"""
+    table_name = model._meta.db_table
+    if table_name not in connection.introspection.table_names():
+        raise RuntimeError(
+            f'database table "{table_name}" does not exist; '
+            "run `python manage.py migrate` before syncing advanced stats"
+        )
+
+
 def _clean(value):
     if value is None:
         return ""
@@ -92,6 +113,26 @@ def _to_decimal(value, places: str = "0.000") -> Decimal:
         return Decimal(str(value).replace(",", "")).quantize(Decimal(places))
     except (InvalidOperation, ValueError):
         return Decimal(places)
+
+
+def _to_optional_int(value) -> int | None:
+    value = _clean(value)
+    if value == "":
+        return None
+    try:
+        return int(Decimal(str(value).replace(",", "")))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _to_optional_decimal(value, places: str = "0.0000") -> Decimal | None:
+    value = _clean(value)
+    if value == "":
+        return None
+    try:
+        return Decimal(str(value).replace(",", "")).quantize(Decimal(places))
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def _to_date(value) -> date | None:
@@ -300,6 +341,7 @@ def fetch_statsapi_splits(
     group: str,
     season: int,
     session: requests.Session | None = None,
+    stats_type: str = "season",
 ) -> list[dict]:
     """
     功能：向 MLB Stats API 取得單一年份的 season splits。
@@ -309,7 +351,7 @@ def fetch_statsapi_splits(
     response = session.get(
         f"{BASE_URL}/stats",
         params={
-            "stats": "season",
+            "stats": stats_type,
             "group": group,
             "season": season,
             "playerPool": "ALL",
@@ -504,6 +546,195 @@ def import_statsapi_pitching_stats(
     return summary
 
 
+def import_statsapi_advanced_batting_stats(
+    start_year: int,
+    end_year: int,
+    limit: int | None = None,
+    session: requests.Session | None = None,
+    sleep_seconds: float = 0.2,
+    profile_cache: dict[str, dict] | None = None,
+    profile_batch_size: int = 100,
+    progress_callback: Callable[[str, int, int], None] | None = None,
+) -> dict:
+    """匯入 MLB 官方 `seasonAdvanced` 打者年度進階數據。"""
+    _ensure_model_table(AdvancedBattingStat)
+    summary = {"players": 0, "created": 0, "updated": 0, "advanced_batting": 0, "profile_requests": 0}
+    session = session or requests.Session()
+    profile_cache = profile_cache if profile_cache is not None else {}
+
+    for season in range(start_year, end_year + 1):
+        splits = fetch_statsapi_splits("hitting", season, session=session, stats_type="seasonAdvanced")
+        if limit:
+            splits = splits[:limit]
+        summary["profile_requests"] += _prefetch_player_profiles(
+            splits,
+            session,
+            profile_cache,
+            batch_size=profile_batch_size,
+        )
+        if progress_callback:
+            progress_callback("advanced-hitting", season, len(splits))
+
+        for split in splits:
+            player, created = _player_from_split(split, "DH", profile_cache=profile_cache)
+            summary["created" if created else "updated"] += 1
+            summary["players"] += 1
+            stat = split.get("stat") or {}
+            team = split.get("team") or {}
+            team_no = _team_no(team)
+
+            AdvancedBattingStat.objects.update_or_create(
+                player=player,
+                season=season,
+                team_no=team_no,
+                defaults={
+                    "team_name": team.get("name") or team_no,
+                    "age": _to_optional_int(stat.get("age")),
+                    "plate_appearances": _to_optional_int(stat.get("plateAppearances")),
+                    "total_bases": _to_optional_int(stat.get("totalBases")),
+                    "left_on_base": _to_optional_int(stat.get("leftOnBase")),
+                    "sacrifice_bunts": _to_optional_int(stat.get("sacBunts")),
+                    "sacrifice_flies": _to_optional_int(stat.get("sacFlies")),
+                    "babip": _to_optional_decimal(stat.get("babip")),
+                    "extra_base_hits": _to_optional_int(stat.get("extraBaseHits")),
+                    "hit_by_pitch": _to_optional_int(stat.get("hitByPitch")),
+                    "gidp": _to_optional_int(stat.get("gidp")),
+                    "gidp_opportunities": _to_optional_int(stat.get("gidpOpp")),
+                    "number_of_pitches": _to_optional_int(stat.get("numberOfPitches")),
+                    "pitches_per_plate_appearance": _to_optional_decimal(stat.get("pitchesPerPlateAppearance")),
+                    "walks_per_plate_appearance": _to_optional_decimal(stat.get("walksPerPlateAppearance")),
+                    "strikeouts_per_plate_appearance": _to_optional_decimal(stat.get("strikeoutsPerPlateAppearance")),
+                    "home_runs_per_plate_appearance": _to_optional_decimal(stat.get("homeRunsPerPlateAppearance")),
+                    "walks_per_strikeout": _to_optional_decimal(stat.get("walksPerStrikeout")),
+                    "isolated_power": _to_optional_decimal(stat.get("iso")),
+                    "reached_on_error": _to_optional_int(stat.get("reachedOnError")),
+                    "walkoffs": _to_optional_int(stat.get("walkoffs")),
+                    "flyouts": _to_optional_int(stat.get("flyouts")),
+                    "total_swings": _to_optional_int(stat.get("totalSwings")),
+                    "swing_and_misses": _to_optional_int(stat.get("swingAndMisses")),
+                    "balls_in_play": _to_optional_int(stat.get("ballsInPlay")),
+                    "popouts": _to_optional_int(stat.get("popouts")),
+                    "lineouts": _to_optional_int(stat.get("lineouts")),
+                    "groundouts": _to_optional_int(stat.get("groundouts")),
+                    "fly_hits": _to_optional_int(stat.get("flyHits")),
+                    "pop_hits": _to_optional_int(stat.get("popHits")),
+                    "ground_hits": _to_optional_int(stat.get("groundHits")),
+                    "line_hits": _to_optional_int(stat.get("lineHits")),
+                    "raw_data": {"source": "mlb-statsapi-seasonAdvanced", "split": split},
+                },
+            )
+            summary["advanced_batting"] += 1
+        time.sleep(sleep_seconds)
+    return summary
+
+
+def import_statsapi_advanced_pitching_stats(
+    start_year: int,
+    end_year: int,
+    limit: int | None = None,
+    session: requests.Session | None = None,
+    sleep_seconds: float = 0.2,
+    profile_cache: dict[str, dict] | None = None,
+    profile_batch_size: int = 100,
+    progress_callback: Callable[[str, int, int], None] | None = None,
+) -> dict:
+    """匯入 MLB 官方 `seasonAdvanced` 投手年度進階數據。"""
+    _ensure_model_table(AdvancedPitchingStat)
+    summary = {"players": 0, "created": 0, "updated": 0, "advanced_pitching": 0, "profile_requests": 0}
+    session = session or requests.Session()
+    profile_cache = profile_cache if profile_cache is not None else {}
+
+    for season in range(start_year, end_year + 1):
+        splits = fetch_statsapi_splits("pitching", season, session=session, stats_type="seasonAdvanced")
+        if limit:
+            splits = splits[:limit]
+        summary["profile_requests"] += _prefetch_player_profiles(
+            splits,
+            session,
+            profile_cache,
+            batch_size=profile_batch_size,
+        )
+        if progress_callback:
+            progress_callback("advanced-pitching", season, len(splits))
+
+        for split in splits:
+            player, created = _player_from_split(split, "P", profile_cache=profile_cache)
+            summary["created" if created else "updated"] += 1
+            summary["players"] += 1
+            stat = split.get("stat") or {}
+            team = split.get("team") or {}
+            team_no = _team_no(team)
+
+            AdvancedPitchingStat.objects.update_or_create(
+                player=player,
+                season=season,
+                team_no=team_no,
+                defaults={
+                    "team_name": team.get("name") or team_no,
+                    "age": _to_optional_int(stat.get("age")),
+                    "winning_percentage": _to_optional_decimal(stat.get("winningPercentage")),
+                    "runs_per_nine": _to_optional_decimal(stat.get("runsScoredPer9")),
+                    "batters_faced": _to_optional_int(stat.get("battersFaced")),
+                    "babip": _to_optional_decimal(stat.get("babip")),
+                    "obp_against": _to_optional_decimal(stat.get("obp")),
+                    "slg_against": _to_optional_decimal(stat.get("slg")),
+                    "ops_against": _to_optional_decimal(stat.get("ops")),
+                    "strikeouts_per_nine": _to_optional_decimal(stat.get("strikeoutsPer9")),
+                    "walks_per_nine": _to_optional_decimal(stat.get("baseOnBallsPer9")),
+                    "home_runs_per_nine": _to_optional_decimal(stat.get("homeRunsPer9")),
+                    "hits_per_nine": _to_optional_decimal(stat.get("hitsPer9")),
+                    "strikeout_walk_ratio": _to_optional_decimal(stat.get("strikeoutsToWalks")),
+                    "stolen_bases": _to_optional_int(stat.get("stolenBases")),
+                    "caught_stealing": _to_optional_int(stat.get("caughtStealing")),
+                    "quality_starts": _to_optional_int(stat.get("qualityStarts")),
+                    "games_finished": _to_optional_int(stat.get("gamesFinished")),
+                    "doubles": _to_optional_int(stat.get("doubles")),
+                    "triples": _to_optional_int(stat.get("triples")),
+                    "gidp": _to_optional_int(stat.get("gidp")),
+                    "gidp_opportunities": _to_optional_int(stat.get("gidpOpp")),
+                    "wild_pitches": _to_optional_int(stat.get("wildPitches")),
+                    "balks": _to_optional_int(stat.get("balks")),
+                    "pickoffs": _to_optional_int(stat.get("pickoffs")),
+                    "total_swings": _to_optional_int(stat.get("totalSwings")),
+                    "swing_and_misses": _to_optional_int(stat.get("swingAndMisses")),
+                    "strikeout_minus_walk_percentage": _to_optional_decimal(stat.get("strikeoutsMinusWalksPercentage")),
+                    "gidp_percentage": _to_optional_decimal(stat.get("gidpPercentage")),
+                    "batters_faced_per_game": _to_optional_decimal(stat.get("battersFacedPerGame")),
+                    "bunts_failed": _to_optional_int(stat.get("buntsFailed")),
+                    "bunts_missed_tipped": _to_optional_int(stat.get("buntsMissedTipped")),
+                    "whiff_percentage": _to_optional_decimal(stat.get("whiffPercentage")),
+                    "balls_in_play": _to_optional_int(stat.get("ballsInPlay")),
+                    "run_support": _to_optional_int(stat.get("runSupport")),
+                    "strike_percentage": _to_optional_decimal(stat.get("strikePercentage")),
+                    "pitches_per_inning": _to_optional_decimal(stat.get("pitchesPerInning")),
+                    "pitches_per_plate_appearance": _to_optional_decimal(stat.get("pitchesPerPlateAppearance")),
+                    "walks_per_plate_appearance": _to_optional_decimal(stat.get("walksPerPlateAppearance")),
+                    "strikeouts_per_plate_appearance": _to_optional_decimal(stat.get("strikeoutsPerPlateAppearance")),
+                    "home_runs_per_plate_appearance": _to_optional_decimal(stat.get("homeRunsPerPlateAppearance")),
+                    "walks_per_strikeout": _to_optional_decimal(stat.get("walksPerStrikeout")),
+                    "isolated_power_against": _to_optional_decimal(stat.get("iso")),
+                    "flyouts": _to_optional_int(stat.get("flyouts")),
+                    "popouts": _to_optional_int(stat.get("popouts")),
+                    "lineouts": _to_optional_int(stat.get("lineouts")),
+                    "groundouts": _to_optional_int(stat.get("groundouts")),
+                    "fly_hits": _to_optional_int(stat.get("flyHits")),
+                    "pop_hits": _to_optional_int(stat.get("popHits")),
+                    "line_hits": _to_optional_int(stat.get("lineHits")),
+                    "ground_hits": _to_optional_int(stat.get("groundHits")),
+                    "inherited_runners": _to_optional_int(stat.get("inheritedRunners")),
+                    "inherited_runners_scored": _to_optional_int(stat.get("inheritedRunnersScored")),
+                    "bequeathed_runners": _to_optional_int(stat.get("bequeathedRunners")),
+                    "bequeathed_runners_scored": _to_optional_int(stat.get("bequeathedRunnersScored")),
+                    "innings_pitched_per_game": _to_optional_decimal(stat.get("inningsPitchedPerGame")),
+                    "flyball_percentage": _to_optional_decimal(stat.get("flyballPercentage")),
+                    "raw_data": {"source": "mlb-statsapi-seasonAdvanced", "split": split},
+                },
+            )
+            summary["advanced_pitching"] += 1
+        time.sleep(sleep_seconds)
+    return summary
+
+
 def import_statsapi_fielding_stats(
     start_year: int,
     end_year: int,
@@ -588,6 +819,8 @@ def import_statsapi_mlb_stats(
     include_batting: bool = True,
     include_pitching: bool = True,
     include_fielding: bool = False,
+    include_advanced_batting: bool = False,
+    include_advanced_pitching: bool = False,
     limit: int | None = None,
     sleep_seconds: float = 0.2,
     profile_batch_size: int = 100,
@@ -605,6 +838,8 @@ def import_statsapi_mlb_stats(
         "batting": 0,
         "pitching": 0,
         "fielding": 0,
+        "advanced_batting": 0,
+        "advanced_pitching": 0,
         "profile_requests": 0,
         "errors": [],
     }
@@ -650,6 +885,46 @@ def import_statsapi_mlb_stats(
             for key in ("players", "created", "updated", "pitching"):
                 summary[key] += pitching[key]
             summary["profile_requests"] += pitching["profile_requests"]
+
+    if include_advanced_batting:
+        try:
+            advanced_batting = import_statsapi_advanced_batting_stats(
+                start_year,
+                end_year,
+                limit,
+                session,
+                sleep_seconds,
+                profile_cache=profile_cache,
+                profile_batch_size=profile_batch_size,
+                progress_callback=progress_callback,
+            )
+        except Exception as exc:
+            summary["skipped"] += 1
+            summary["errors"].append(f"Stats API advanced batting import failed: {exc}")
+        else:
+            for key in ("players", "created", "updated", "advanced_batting"):
+                summary[key] += advanced_batting[key]
+            summary["profile_requests"] += advanced_batting["profile_requests"]
+
+    if include_advanced_pitching:
+        try:
+            advanced_pitching = import_statsapi_advanced_pitching_stats(
+                start_year,
+                end_year,
+                limit,
+                session,
+                sleep_seconds,
+                profile_cache=profile_cache,
+                profile_batch_size=profile_batch_size,
+                progress_callback=progress_callback,
+            )
+        except Exception as exc:
+            summary["skipped"] += 1
+            summary["errors"].append(f"Stats API advanced pitching import failed: {exc}")
+        else:
+            for key in ("players", "created", "updated", "advanced_pitching"):
+                summary[key] += advanced_pitching[key]
+            summary["profile_requests"] += advanced_pitching["profile_requests"]
 
     if include_fielding:
         try:

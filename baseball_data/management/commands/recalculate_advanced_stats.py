@@ -2,11 +2,26 @@
 Django command：重算 MLB/CPBL 年度進階數據。
 
 用途：
-- 依資料庫中既有的年度成績計算 OPS+ 與 ERA+。
-- 匯入 MLB StatsAPI 後，可用這支指令補滿進階數據欄位。
+- 依資料庫中既有的年度打擊與投球成績計算 OPS+ 與 ERA+。
+- 將計算結果寫回 BattingStat.ops_plus 與 PitchingStat.era_plus。
+- 讓前端球員成績查詢與薪資模型 feature 可以直接使用進階數據。
+- 匯入 MLB StatsAPI 後若有跳過自動重算，可用這支指令補算。
 
-操作：
-- python manage.py recalculate_advanced_stats --league MLB --start-year 2010 --end-year 2026
+常用操作：
+- 重算 MLB 2010 到 2026 年 OPS+ 與 ERA+：
+  python manage.py recalculate_advanced_stats --league MLB --start-year 2010 --end-year 2026
+  實際來源：資料庫中的 MLB BattingStat 與 PitchingStat
+- 重算 MLB 2005 到 2026 年 OPS+ 與 ERA+，用於搭配較早期 free-agents 合約資料：
+  python manage.py recalculate_advanced_stats --league MLB --start-year 2005 --end-year 2026
+  實際來源：資料庫中的 MLB BattingStat 與 PitchingStat
+- 重算 CPBL 2010 到 2026 年 OPS+ 與 ERA+：
+  python manage.py recalculate_advanced_stats --league CPBL --start-year 2010 --end-year 2026
+  實際來源：資料庫中的 CPBL BattingStat 與 PitchingStat
+
+注意：
+- 這支指令不會爬外部網站，只會使用目前資料庫已有的年度成績。
+- OPS+ 與 ERA+ 目前是依聯盟年度平均值計算，尚未加入球場因素。
+- 若某一年打擊或投球基準資料不足，該年度會被略過並在執行摘要中列出。
 """
 
 from django.core.management.base import BaseCommand

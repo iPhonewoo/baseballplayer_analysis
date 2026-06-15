@@ -6,6 +6,8 @@ from .models import (
     Game,
     BattingStat,
     PitchingStat,
+    AdvancedBattingStat,
+    AdvancedPitchingStat,
     FieldingStat,
     ContractSalary,
 )
@@ -16,6 +18,8 @@ admin.site.register(Player)
 admin.site.register(Game)
 admin.site.register(BattingStat)
 admin.site.register(PitchingStat)
+admin.site.register(AdvancedBattingStat)
+admin.site.register(AdvancedPitchingStat)
 admin.site.register(FieldingStat)
 @admin.register(ContractSalary)
 class ContractSalaryAdmin(admin.ModelAdmin):
