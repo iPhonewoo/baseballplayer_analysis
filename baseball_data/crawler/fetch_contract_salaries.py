@@ -5,14 +5,18 @@
 - 從球員頁或合約薪資頁中的 HTML table 解析合約資料。
 - 依 ContractSalary 模型寫入簽約年、合約起訖年、年薪、合約總值、年限、年均值與來源網址。
 - 支援常見欄位名稱如 Salary、Total Value、Years、AAV、Guaranteed。
+- 支援 Spotrac free-agents 表頭中的 player (136)、value $1,296,090,377、aav $7,043,969 這類彙總標籤。
 
 常用操作：
-- 批次嘗試匯入既有 MLB 球員 reference_url 上的合約表：
-  python manage.py import_contract_salaries --league MLB --limit 5 --sleep 1.5
-- 指定單一球員與薪資來源頁：
-  python manage.py import_contract_salaries --player-id <球員ID> --source-url <薪資資料頁URL>
-- 限制合約年份：
-  python manage.py import_contract_salaries --league MLB --start-year 2010 --end-year 2026
+- 爬取 Spotrac MLB contracts 2010 到 2026 年並輸出 CSV：
+  python manage.py sync_contract_salaries --start-year 2010 --end-year 2026 --output data/mlb_contracts.csv
+  實際爬取：https://www.spotrac.com/mlb/contracts/_/year/2010 到 https://www.spotrac.com/mlb/contracts/_/year/2026
+- 爬取 Spotrac MLB contracts 並直接匯入資料庫：
+  python manage.py sync_contract_salaries --start-year 2010 --end-year 2026 --output data/mlb_contracts.csv --import-to-db
+- 已有 data/mlb_contracts.csv 時只匯入資料庫：
+  python manage.py sync_contract_salaries --csv-file data/mlb_contracts.csv --league MLB --start-year 2010 --end-year 2026
+- 爬取 Spotrac MLB free-agents 2010 到 2026 年並輸出 CSV：
+  python manage.py sync_contract_salaries --source spotrac-free-agents --start-year 2010 --end-year 2026 --output data/mlb_free_agent_contracts.csv
 
 注意：
 - 這支爬蟲是通用 table parser；若來源網站使用特殊版面或 JS 動態載入，需再為該網站補專用 parser。
@@ -44,6 +48,32 @@ HEADERS = {
 }
 
 NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+CONTRACT_NAME_MARKERS = {"qo"}
+FIRST_NAME_ALIASES = {
+    "bill": ("william",),
+    "billy": ("william",),
+    "bob": ("robert",),
+    "bobby": ("robert",),
+    "chris": ("christopher",),
+    "dan": ("daniel",),
+    "danny": ("daniel",),
+    "jim": ("james",),
+    "jimmy": ("james",),
+    "joe": ("joseph",),
+    "joey": ("joseph",),
+    "jon": ("jonathan",),
+    "mike": ("michael",),
+    "nori": ("norichika",),
+    "rob": ("robert",),
+    "tony": ("anthony",),
+    "vincente": ("vicente",),
+    "will": ("william",),
+}
+FULL_NAME_ALIASES = {
+    "mike morse": ("michael morse",),
+    "nori aoki": ("norichika aoki",),
+    "vincente padilla": ("vicente padilla",),
+}
 
 
 def is_fetchable_url(url: str) -> bool:
@@ -80,6 +110,30 @@ def clean_text(value) -> str:
     return " ".join(str(value).replace("*", "").replace("#", "").split())
 
 
+def normalize_header_key(value: str) -> str:
+    """
+    功能：標準化來源表格欄位名稱。
+    目的：讓 Spotrac free-agents 的 player (136)、value $1,296,090,377 這類表頭可被 parser 對到 player/value。
+    """
+    text = clean_text(value).lower()
+    text = re.sub(r"\s*\(\d+\)\s*$", "", text)
+    text = re.sub(r"\s+\$[-+]?\d[\d,]*(?:\.\d+)?\s*$", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def clean_contract_player_name(value: str) -> str:
+    """
+    功能：清理合約表中的球員姓名。
+    目的：移除 Spotrac free-agents 在姓名後方附加的 QO 等非姓名標記。
+    """
+    text = clean_text(value)
+    parts = text.split()
+    while parts and parts[-1].lower().strip(".") in CONTRACT_NAME_MARKERS:
+        parts.pop()
+    return " ".join(parts)
+
+
 def normalize_person_name(value: str) -> str:
     """
     功能：標準化球員姓名。
@@ -90,9 +144,35 @@ def normalize_person_name(value: str) -> str:
     text = text.lower()
     text = re.sub(r"[^a-z0-9\s]", " ", text)
     parts = [part for part in text.split() if part]
-    while parts and parts[-1] in NAME_SUFFIXES:
+    while parts and parts[-1] in NAME_SUFFIXES | CONTRACT_NAME_MARKERS:
         parts.pop()
     return " ".join(parts)
+
+
+def normalized_contract_name_candidates(value: str) -> list[str]:
+    """
+    功能：產生合約資料姓名可能對應到的官方姓名。
+    目的：處理 Spotrac 常見短名、暱稱或拼字差異，降低 player not found。
+    """
+    normalized = normalize_person_name(value)
+    if not normalized:
+        return []
+
+    candidates = [normalized]
+    candidates.extend(FULL_NAME_ALIASES.get(normalized, ()))
+
+    parts = normalized.split()
+    if len(parts) >= 2:
+        for first_name in FIRST_NAME_ALIASES.get(parts[0], ()):
+            candidates.append(" ".join([first_name, *parts[1:]]))
+
+    deduped = []
+    seen = set()
+    for candidate in candidates:
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            deduped.append(candidate)
+    return deduped
 
 
 def parse_money(value) -> Decimal | None:
@@ -170,8 +250,12 @@ def _header_map(table) -> dict[int, str]:
     mapping = {}
     for index, header in enumerate(headers):
         key = header.get("data-stat") or header.get_text(" ", strip=True)
-        mapping[index] = clean_text(key).lower()
+        mapping[index] = normalize_header_key(key)
     return mapping
+
+
+def _table_caption(table) -> str:
+    return clean_text(table.caption.get_text(" ", strip=True) if table.caption else "")
 
 
 def _row_as_dict(row, headers: dict[int, str]) -> dict:
@@ -179,7 +263,7 @@ def _row_as_dict(row, headers: dict[int, str]) -> dict:
     data = {}
     for index, cell in enumerate(cells):
         key = cell.get("data-stat") or headers.get(index) or f"col_{index}"
-        data[clean_text(key).lower()] = clean_text(cell.get_text(" ", strip=True))
+        data[normalize_header_key(key)] = clean_text(cell.get_text(" ", strip=True))
     return data
 
 
@@ -188,12 +272,85 @@ def _row_as_dict_with_links(row, headers: dict[int, str]) -> dict:
     data = {}
     for index, cell in enumerate(cells):
         key = cell.get("data-stat") or headers.get(index) or f"col_{index}"
-        normalized_key = clean_text(key).lower()
+        normalized_key = normalize_header_key(key)
         data[normalized_key] = clean_text(cell.get_text(" ", strip=True))
         link = cell.find("a", href=True)
         if link:
             data[f"{normalized_key}_url"] = link["href"]
     return data
+
+
+def inspect_contract_listing_html(
+    html: str,
+    source_url: str = "",
+    sample_rows: int = 2,
+    max_tables: int = 5,
+) -> dict:
+    """
+    功能：檢查公開合約列表頁的 table 結構。
+    目的：判斷候選來源是否真的有合約欄位可爬，或只是 parser 尚未支援該版面。
+    """
+    soup = build_soup(html)
+    tables = []
+    for index, table in enumerate(soup.find_all("table"), start=1):
+        if len(tables) >= max_tables:
+            break
+
+        headers = _header_map(table)
+        body_rows = table.select("tbody tr") or table.select("tr")
+        samples = []
+        for row in body_rows:
+            sample = {
+                key: value
+                for key, value in _row_as_dict_with_links(row, headers).items()
+                if value and not key.endswith("_url")
+            }
+            if not sample:
+                continue
+            samples.append(sample)
+            if len(samples) >= sample_rows:
+                break
+
+        tables.append(
+            {
+                "index": index,
+                "id": clean_text(table.get("id", "")),
+                "class": clean_text(" ".join(table.get("class", []))),
+                "caption": _table_caption(table),
+                "looks_like_salary": _table_looks_like_salary(table),
+                "headers": [header for _, header in sorted(headers.items()) if header],
+                "row_count": len(body_rows),
+                "samples": samples,
+            }
+        )
+
+    return {
+        "source_url": source_url,
+        "table_count": len(soup.find_all("table")),
+        "tables": tables,
+    }
+
+
+def inspect_contract_listing_url(
+    url: str,
+    session: requests.Session | None = None,
+    timeout_seconds: float = 10.0,
+    sample_rows: int = 2,
+    max_tables: int = 5,
+) -> dict:
+    """
+    功能：下載公開合約列表頁並檢查 table 結構。
+    目的：用於確認 Spotrac free-agents 等候選來源是否有可解析的合約資料。
+    """
+    session = session or requests.Session()
+    resp = session.get(url, headers=HEADERS, timeout=timeout_seconds)
+    resp.raise_for_status()
+    return inspect_contract_listing_html(
+        resp.text,
+        source_url=resp.url,
+        sample_rows=sample_rows,
+        max_tables=max_tables,
+    )
 
 
 def _pick_value(data: dict, candidates: tuple[str, ...]) -> str:
@@ -356,7 +513,7 @@ def parse_contract_listing_rows(
 ) -> list[dict]:
     """
     功能：從公開合約列表頁解析多位球員的合約資料。
-    目的：讓爬蟲可產生 import_contract_salaries --csv-file 可直接匯入的 CSV rows。
+    目的：讓爬蟲可產生 sync_contract_salaries --csv-file 可直接匯入的 CSV rows。
     """
     soup = build_soup(html)
     rows = []
@@ -372,7 +529,9 @@ def parse_contract_listing_rows(
                 continue
 
             data = _row_as_dict_with_links(row, headers)
-            player_name = _pick_value(data, ("player", "player name", "player_name", "name", "full_name"))
+            player_name = clean_contract_player_name(
+                _pick_value(data, ("player", "player name", "player_name", "name", "full_name"))
+            )
             if not player_name:
                 continue
 
@@ -455,7 +614,7 @@ def parse_contract_listing_rows(
             if not season or salary is None:
                 continue
 
-            team = _pick_value(data, ("team", "team_id", "tm", "club"))
+            team = _pick_value(data, ("team", "team_id", "tm", "club", "to", "new team"))
             source = _absolute_url(player_url, source_url) or source_url
             rows.append(
                 {
@@ -547,7 +706,7 @@ def extract_next_page_url(html: str, current_url: str) -> str:
 def write_contract_rows_to_csv(rows: list[dict], output_path: str) -> int:
     """
     功能：將爬到的合約 rows 寫成標準 CSV。
-    目的：輸出的檔案可直接交給 import_contract_salaries --csv-file 匯入。
+    目的：輸出的檔案可直接交給 sync_contract_salaries --csv-file 匯入。
     """
     fieldnames = [
         "mlb_id",
@@ -651,8 +810,8 @@ def _player_full_name(player: Player) -> str:
 
 
 def _find_player_by_normalized_name(player_name: str, league: str = "MLB") -> Player | None:
-    normalized_target = normalize_person_name(player_name)
-    if not normalized_target:
+    normalized_targets = set(normalized_contract_name_candidates(player_name))
+    if not normalized_targets:
         return None
 
     queryset = Player.objects.all()
@@ -662,7 +821,7 @@ def _find_player_by_normalized_name(player_name: str, league: str = "MLB") -> Pl
     matches = [
         player
         for player in queryset
-        if normalize_person_name(_player_full_name(player)) == normalized_target
+        if normalize_person_name(_player_full_name(player)) in normalized_targets
     ]
     if len(matches) == 1:
         return matches[0]
