@@ -319,6 +319,7 @@ def _player_from_split(
         position = existing_player.position
     profile = profile_cache.get(str(player_id), {})
     birth_date = _to_date(profile.get("birthDate") or player_data.get("birthDate"))
+    active = profile.get("active")
 
     defaults = {
         "first_name": first_name,
@@ -330,6 +331,10 @@ def _player_from_split(
     }
     if birth_date or not existing_player or not existing_player.birth_date:
         defaults["birth_date"] = birth_date
+    if isinstance(active, bool):
+        defaults["career_status"] = (
+            Player.CareerStatus.ACTIVE if active else Player.CareerStatus.HISTORICAL
+        )
     player, created = Player.objects.update_or_create(
         reference_url=reference_url,
         defaults=defaults,

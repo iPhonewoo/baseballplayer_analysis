@@ -3,6 +3,11 @@ from .team import Team
 from .nationality import Nationality
 
 class Player(models.Model):
+    class CareerStatus(models.TextChoices):
+        ACTIVE = "ACTIVE", "Active"
+        HISTORICAL = "HISTORICAL", "Historical"
+        UNKNOWN = "UNKNOWN", "Unknown"
+
     LEAGUE_CHOICES = [
         ('MLB', 'Major League Baseball'),
         ('CPBL', 'Chinese Professional Baseball League'),
@@ -44,6 +49,13 @@ class Player(models.Model):
         null=True,
         blank=True,
         help_text="Used to calculate signing-year age for salary model features",
+    )
+    career_status = models.CharField(
+        max_length=10,
+        choices=CareerStatus.choices,
+        default=CareerStatus.UNKNOWN,
+        db_index=True,
+        help_text="MLB career status reported by the official StatsAPI profile",
     )
 
     reference_url = models.URLField(
