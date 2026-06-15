@@ -1385,13 +1385,14 @@
         <div class="table-scroll">
           <table>
             <thead>
-              <tr><th>年</th><th>聯盟</th><th>指標</th><th>球員數值</th><th>${benchmarkLabel}</th><th>比較樣本</th></tr>
+              <tr><th>年</th><th>聯盟</th><th>數據類型</th><th>指標</th><th>球員數值</th><th>${benchmarkLabel}</th><th>比較樣本</th></tr>
             </thead>
             <tbody>
               ${comparisons.map((comparison) => comparison.metrics.map((metric) => `
                 <tr>
                   <td>${comparison.season}</td>
                   <td>${comparison.mlb_league_label}</td>
+                  <td>${comparison.group}${comparison.position ? ` · ${comparison.position}` : ""}</td>
                   <td>${metric.label}</td>
                   <td>${formatNumber(metric.player_value)}</td>
                   <td>${formatNumber(metric[benchmarkKey])}</td>

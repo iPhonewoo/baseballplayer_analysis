@@ -15,7 +15,7 @@
 
 ### `baseball_data/management/commands/sync_mlb_players.py`
 
-同步 MLB 官方 StatsAPI 的球員與年度成績。會建立或更新 `Player`、`Team`、`Nationality`，保存球員生日、主要守位、現役狀態與球隊 AL／NL，並寫入一般打擊、投球、守備資料，以及官方 `seasonAdvanced` 的打者與投手進階數據。
+同步 MLB 官方 StatsAPI 的球員與年度成績。會建立或更新 `Player`、`Team`、`Nationality`，保存球員生日、主要守位、現役狀態，以及一般打擊、投球、守備與兩種進階成績各自所屬年度球隊的 AL／NL。
 
 ### `baseball_data/management/commands/import_cpbl_players.py`
 
@@ -33,7 +33,7 @@
 
 ### `baseball_data/crawler/fetch_mlb_statsapi.py`
 
-MLB 官方 StatsAPI 匯入器。負責抓取 `season` 一般年度成績、`seasonAdvanced` 進階年度成績，以及球員生日、主要守位、`active` 狀態與球隊所屬聯盟，並以 `update_or_create` 寫入 Django models，因此重跑會更新既有資料而不會新增重複列。
+MLB 官方 StatsAPI 匯入器。負責抓取 `season` 一般年度成績、`seasonAdvanced` 進階年度成績，以及球員生日、主要守位、`active` 狀態與每筆年度成績的球隊所屬聯盟，並以 `update_or_create` 寫入 Django models，因此重跑會更新既有資料而不會新增重複列。
 
 ### `baseball_data/crawler/fetch_cpbl_players.py`
 
@@ -79,7 +79,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 
 ### `baseball_data/views.py`
 
-提供訓練模型頁面與 API。前端可以依守位、現役／歷史狀態及美國／國家聯盟選擇已有合約的球員；球員查詢也支援相同篩選，並可切換查看同年度、同聯盟的平均值或 PR80。PR80 代表表現前 20% 的門檻，ERA、WHIP 等越低越好的指標使用第 20 百分位。
+提供訓練模型頁面與 API。前端可以依守位、現役／歷史狀態及美國／國家聯盟選擇已有合約的球員；球員查詢也支援相同篩選，並可切換查看同年度、同聯盟的一般、進階與守備數據平均值或 PR80。PR80 代表表現前 20% 的門檻，ERA、WHIP 等越低越好的指標使用第 20 百分位。
 
 主要 API：
 
@@ -188,7 +188,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 
 用途：保存 MLB StatsAPI `seasonAdvanced` 的年度打者進階數據。
 
-主要欄位：BABIP、ISO、揮棒數、揮空數、每打席用球數、BB/PA、K/PA、HR/PA、BB/K、滾地球與飛球等擊球型態資料。
+主要欄位：該年度成績所屬的 `mlb_league`、BABIP、ISO、揮棒數、揮空數、每打席用球數、BB/PA、K/PA、HR/PA、BB/K、滾地球與飛球等擊球型態資料。
 
 唯一鍵：`player`、`season`、`team_no`。
 
@@ -198,7 +198,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 
 用途：保存 MLB StatsAPI `seasonAdvanced` 的年度投手進階數據。
 
-主要欄位：BABIP、被上壘率、被長打率、被 OPS、K/9、BB/9、HR/9、H/9、K/BB、K-BB%、Whiff%、好球率、每局用球、優質先發與承接跑者資料。
+主要欄位：該年度成績所屬的 `mlb_league`、BABIP、被上壘率、被長打率、被 OPS、K/9、BB/9、HR/9、H/9、K/BB、K-BB%、Whiff%、好球率、每局用球、優質先發與承接跑者資料。
 
 唯一鍵：`player`、`season`、`team_no`。
 
@@ -213,6 +213,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 - `player`：球員。
 - `season`：年度。
 - `team_name`、`team_no`：球隊資訊。
+- `mlb_league`：該年度守備成績所屬的美國聯盟或國家聯盟。
 - `position`：守備位置。
 - `games`、`total_year_games`：出賽資料。
 - `chances`、`putouts`、`assists`、`errors`：守備機會與結果。

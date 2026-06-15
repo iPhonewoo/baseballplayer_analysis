@@ -631,6 +631,7 @@ def import_statsapi_advanced_batting_stats(
                 team_no=team_no,
                 defaults={
                     "team_name": team.get("name") or team_no,
+                    "mlb_league": player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN,
                     "age": _to_optional_int(stat.get("age")),
                     "plate_appearances": _to_optional_int(stat.get("plateAppearances")),
                     "total_bases": _to_optional_int(stat.get("totalBases")),
@@ -713,6 +714,7 @@ def import_statsapi_advanced_pitching_stats(
                 team_no=team_no,
                 defaults={
                     "team_name": team.get("name") or team_no,
+                    "mlb_league": player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN,
                     "age": _to_optional_int(stat.get("age")),
                     "winning_percentage": _to_optional_decimal(stat.get("winningPercentage")),
                     "runs_per_nine": _to_optional_decimal(stat.get("runsScoredPer9")),
@@ -831,6 +833,7 @@ def import_statsapi_fielding_stats(
                 position=position,
                 defaults={
                     "team_name": team.get("name") or team_no,
+                    "mlb_league": player.team.mlb_league if player.team else Team.MLBLeague.UNKNOWN,
                     "games": _to_int(stat.get("gamesPlayed") or stat.get("games")),
                     "total_year_games": _to_int(stat.get("gamesPlayed") or stat.get("games")),
                     "chances": _to_int(stat.get("chances")),

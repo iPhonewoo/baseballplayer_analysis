@@ -1,5 +1,6 @@
 from django.db import models
 from .player import Player
+from .team import Team
 
 
 class FieldingStat(models.Model):
@@ -11,6 +12,12 @@ class FieldingStat(models.Model):
     season = models.PositiveIntegerField(db_index=True)
     team_name = models.CharField(max_length=100, blank=True, default="")
     team_no = models.CharField(max_length=20, blank=True, default="")
+    mlb_league = models.CharField(
+        max_length=7,
+        choices=Team.MLBLeague.choices,
+        default=Team.MLBLeague.UNKNOWN,
+        db_index=True,
+    )
     position = models.CharField(max_length=20, blank=True, default="")
     games = models.PositiveIntegerField(default=0)
     total_year_games = models.PositiveIntegerField(default=0)

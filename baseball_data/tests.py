@@ -510,7 +510,11 @@ class ImporterExecutionTests(TestCase):
                             "splits": [{
                                 "season": "2024",
                                 "player": {"id": 4101, "fullName": "Advanced Hitter"},
-                                "team": {"id": 119, "name": "Los Angeles Dodgers"},
+                                "team": {
+                                    "id": 119,
+                                    "name": "Los Angeles Dodgers",
+                                    "league": {"id": 104, "name": "National League"},
+                                },
                                 "stat": {
                                     "age": 27,
                                     "plateAppearances": 650,
@@ -541,7 +545,11 @@ class ImporterExecutionTests(TestCase):
                             "splits": [{
                                 "season": "2024",
                                 "player": {"id": 4102, "fullName": "Advanced Pitcher"},
-                                "team": {"id": 136, "name": "Seattle Mariners"},
+                                "team": {
+                                    "id": 136,
+                                    "name": "Seattle Mariners",
+                                    "league": {"id": 103, "name": "American League"},
+                                },
                                 "stat": {
                                     "age": 29,
                                     "babip": ".281",
@@ -600,8 +608,10 @@ class ImporterExecutionTests(TestCase):
         self.assertEqual(AdvancedPitchingStat.objects.count(), 1)
         self.assertEqual(AdvancedBattingStat.objects.get().babip, Decimal("0.3250"))
         self.assertEqual(AdvancedBattingStat.objects.get().isolated_power, Decimal("0.2450"))
+        self.assertEqual(AdvancedBattingStat.objects.get().mlb_league, Team.MLBLeague.NATIONAL)
         self.assertEqual(AdvancedPitchingStat.objects.get().whiff_percentage, Decimal("0.3180"))
         self.assertEqual(AdvancedPitchingStat.objects.get().strikeouts_per_nine, Decimal("10.4500"))
+        self.assertEqual(AdvancedPitchingStat.objects.get().mlb_league, Team.MLBLeague.AMERICAN)
         self.assertEqual(
             set(Player.objects.values_list("career_status", flat=True)),
             {Player.CareerStatus.HISTORICAL},
@@ -668,7 +678,11 @@ class ImporterExecutionTests(TestCase):
                                 {
                                     "season": "2024",
                                     "player": {"id": 3003, "fullName": "Api Catcher"},
-                                    "team": {"id": 147, "name": "New York Yankees"},
+                                    "team": {
+                                        "id": 147,
+                                        "name": "New York Yankees",
+                                        "league": {"id": 103, "name": "American League"},
+                                    },
                                     "position": {"abbreviation": "C"},
                                     "stat": {
                                         "gamesPlayed": 90,
@@ -718,6 +732,7 @@ class ImporterExecutionTests(TestCase):
         self.assertEqual(fielding.player.birth_date, date(1999, 2, 3))
         self.assertEqual(fielding.position, "C")
         self.assertEqual(fielding.team_no, "147")
+        self.assertEqual(fielding.mlb_league, Team.MLBLeague.AMERICAN)
         self.assertEqual(fielding.fielding_pct, Decimal("0.988"))
         self.assertEqual(fielding.caught_stealing_pct, Decimal("0.300"))
 
@@ -1802,6 +1817,7 @@ class TrainingViewTests(TestCase):
             season=2025,
             team_no="KC",
             team_name="Kansas City Royals",
+            mlb_league=Team.MLBLeague.AMERICAN,
             plate_appearances=700,
             babip=Decimal("0.3210"),
             isolated_power=Decimal("0.2320"),
@@ -1837,6 +1853,7 @@ class TrainingViewTests(TestCase):
             season=2025,
             team_no="KC",
             team_name="Kansas City Royals",
+            mlb_league=Team.MLBLeague.AMERICAN,
             position="SS",
             games=155,
             chances=620,
@@ -1867,6 +1884,9 @@ class TrainingViewTests(TestCase):
         self.assertEqual(comparison["sample_size"], 5)
         self.assertEqual(avg_metric["league_average"], 0.242)
         self.assertEqual(avg_metric["pr80"], 0.266)
+        comparison_groups = {row["group"] for row in payload["players"][0]["league_comparisons"]}
+        self.assertIn("進階打擊", comparison_groups)
+        self.assertIn("守備", comparison_groups)
 
     def test_player_stats_api_training_mode_returns_five_years_before_signing(self):
         nationality = Nationality.objects.create(name="United States", code="US")
@@ -1963,6 +1983,7 @@ class TrainingViewTests(TestCase):
             season=2025,
             team_no="LAD",
             team_name="Los Angeles Dodgers",
+            mlb_league=Team.MLBLeague.NATIONAL,
             position="C",
             games=112,
             chances=980,
@@ -2026,6 +2047,7 @@ class TrainingViewTests(TestCase):
             season=2025,
             team_no="LAD",
             team_name="Los Angeles Dodgers",
+            mlb_league=Team.MLBLeague.NATIONAL,
             batters_faced=450,
             babip=Decimal("0.2760"),
             strikeouts_per_nine=Decimal("12.0300"),
@@ -2071,6 +2093,8 @@ class TrainingViewTests(TestCase):
         era_metric = next(metric for metric in comparison["metrics"] if metric["key"] == "era")
         self.assertEqual(era_metric["league_average"], 3.436)
         self.assertEqual(era_metric["pr80"], 2.8)
+        comparison_groups = {row["group"] for row in payload["players"][0]["league_comparisons"]}
+        self.assertIn("進階投球", comparison_groups)
 
     def test_player_search_api_filters_by_team_position_and_query(self):
         nationality = Nationality.objects.create(name="United States", code="US")

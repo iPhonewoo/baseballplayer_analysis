@@ -1,6 +1,7 @@
 from django.db import models
 
 from .player import Player
+from .team import Team
 
 
 class AdvancedBattingStat(models.Model):
@@ -14,6 +15,12 @@ class AdvancedBattingStat(models.Model):
     season = models.PositiveIntegerField(db_index=True)
     team_name = models.CharField(max_length=100, blank=True, default="")
     team_no = models.CharField(max_length=20, blank=True, default="")
+    mlb_league = models.CharField(
+        max_length=7,
+        choices=Team.MLBLeague.choices,
+        default=Team.MLBLeague.UNKNOWN,
+        db_index=True,
+    )
     age = models.PositiveIntegerField(null=True, blank=True)
     plate_appearances = models.PositiveIntegerField(null=True, blank=True)
     total_bases = models.PositiveIntegerField(null=True, blank=True)

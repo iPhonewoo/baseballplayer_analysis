@@ -50,6 +50,38 @@ PITCHER_COMPARISON_METRICS = (
     ("saves", "SV", True),
     ("k", "K", True),
 )
+HITTER_ADVANCED_COMPARISON_METRICS = (
+    ("babip", "BABIP", True),
+    ("isolated_power", "ISO", True),
+    ("pitches_per_plate_appearance", "P/PA", True),
+    ("walks_per_plate_appearance", "BB/PA", True),
+    ("strikeouts_per_plate_appearance", "K/PA", False),
+    ("home_runs_per_plate_appearance", "HR/PA", True),
+    ("walks_per_strikeout", "BB/K", True),
+)
+PITCHER_ADVANCED_COMPARISON_METRICS = (
+    ("babip", "BABIP", False),
+    ("obp_against", "OBP-A", False),
+    ("slg_against", "SLG-A", False),
+    ("ops_against", "OPS-A", False),
+    ("strikeouts_per_nine", "K/9", True),
+    ("walks_per_nine", "BB/9", False),
+    ("home_runs_per_nine", "HR/9", False),
+    ("hits_per_nine", "H/9", False),
+    ("strikeout_walk_ratio", "K/BB", True),
+    ("strikeout_minus_walk_percentage", "K-BB%", True),
+    ("whiff_percentage", "Whiff%", True),
+    ("strike_percentage", "Strike%", True),
+    ("pitches_per_inning", "P/IP", False),
+    ("quality_starts", "QS", True),
+)
+FIELDING_COMPARISON_METRICS = (
+    ("fielding_pct", "守備率", True),
+)
+CATCHER_FIELDING_COMPARISON_METRICS = (
+    ("fielding_pct", "守備率", True),
+    ("caught_stealing_pct", "阻殺率", True),
+)
 
 
 def _career_status_filter(request) -> str:
@@ -327,6 +359,8 @@ def _advanced_batting_row(stat: AdvancedBattingStat) -> dict:
     return {
         "season": stat.season,
         "team": stat.team_name or stat.team_no,
+        "mlb_league": stat.mlb_league,
+        "mlb_league_label": MLB_LEAGUE_LABELS[stat.mlb_league],
         "babip": _optional_number(stat.babip),
         "isolated_power": _optional_number(stat.isolated_power),
         "pitches_per_plate_appearance": _optional_number(stat.pitches_per_plate_appearance),
@@ -343,6 +377,8 @@ def _advanced_pitching_row(stat: AdvancedPitchingStat) -> dict:
     return {
         "season": stat.season,
         "team": stat.team_name or stat.team_no,
+        "mlb_league": stat.mlb_league,
+        "mlb_league_label": MLB_LEAGUE_LABELS[stat.mlb_league],
         "babip": _optional_number(stat.babip),
         "obp_against": _optional_number(stat.obp_against),
         "slg_against": _optional_number(stat.slg_against),
@@ -364,6 +400,8 @@ def _fielding_row(stat: FieldingStat) -> dict:
     return {
         "season": stat.season,
         "team": stat.team_name or stat.team_no,
+        "mlb_league": stat.mlb_league,
+        "mlb_league_label": MLB_LEAGUE_LABELS[stat.mlb_league],
         "position": stat.position,
         "games": stat.games,
         "chances": stat.chances,
@@ -440,23 +478,31 @@ def _comparison_value(value) -> float | None:
     return float(value)
 
 
-def _league_comparison_rows(stats, role: str) -> list[dict]:
-    model = PitchingStat if role == "pitcher" else BattingStat
-    metric_specs = PITCHER_COMPARISON_METRICS if role == "pitcher" else HITTER_COMPARISON_METRICS
+def _model_league_comparison_rows(
+    records,
+    model,
+    metric_specs,
+    group: str,
+    qualification_filters: dict,
+    position_specific: bool = False,
+) -> list[dict]:
     cache = {}
     comparisons = []
 
-    for stat in stats:
-        league = stat.mlb_league
+    for record in records:
+        league = record.mlb_league
         if league == Team.MLBLeague.UNKNOWN:
             continue
-        cache_key = (stat.season, league)
+        position = record.position if position_specific else ""
+        cache_key = (record.season, league, position)
         if cache_key not in cache:
-            queryset = model.objects.filter(season=stat.season, mlb_league=league)
-            if role == "pitcher":
-                queryset = queryset.filter(innings_pitched__gt=0)
-            else:
-                queryset = queryset.filter(plate_appearances__gt=0)
+            queryset = model.objects.filter(
+                season=record.season,
+                mlb_league=league,
+                **qualification_filters,
+            )
+            if position_specific:
+                queryset = queryset.filter(position=position)
             cache[cache_key] = list(queryset.values(*(key for key, _, _ in metric_specs)))
 
         population = cache[cache_key]
@@ -468,7 +514,7 @@ def _league_comparison_rows(stats, role: str) -> list[dict]:
                 if (number := _comparison_value(row.get(key))) is not None
                 and (key not in {"ops_plus", "era_plus"} or number > 0)
             ]
-            player_value = _comparison_value(getattr(stat, key, None))
+            player_value = _comparison_value(getattr(record, key, None))
             if player_value is None or not values:
                 continue
             percentile = 0.80 if higher_is_better else 0.20
@@ -485,15 +531,83 @@ def _league_comparison_rows(stats, role: str) -> list[dict]:
         if metrics:
             comparisons.append(
                 {
-                    "season": stat.season,
-                    "team": stat.team_name or stat.team_no,
+                    "season": record.season,
+                    "team": record.team_name or record.team_no,
+                    "group": group,
                     "mlb_league": league,
                     "mlb_league_label": MLB_LEAGUE_LABELS[league],
+                    "position": position,
                     "sample_size": len(population),
                     "metrics": metrics,
                 }
             )
     return comparisons
+
+
+def _league_comparison_rows(stats, role: str) -> list[dict]:
+    model = PitchingStat if role == "pitcher" else BattingStat
+    metric_specs = PITCHER_COMPARISON_METRICS if role == "pitcher" else HITTER_COMPARISON_METRICS
+    qualification_filters = {"innings_pitched__gt": 0} if role == "pitcher" else {"plate_appearances__gt": 0}
+    return _model_league_comparison_rows(
+        stats,
+        model,
+        metric_specs,
+        "一般投球" if role == "pitcher" else "一般打擊",
+        qualification_filters,
+    )
+
+
+def _advanced_league_comparison_rows(stats, role: str) -> list[dict]:
+    model = AdvancedPitchingStat if role == "pitcher" else AdvancedBattingStat
+    metric_specs = (
+        PITCHER_ADVANCED_COMPARISON_METRICS
+        if role == "pitcher"
+        else HITTER_ADVANCED_COMPARISON_METRICS
+    )
+    qualification_filters = {"batters_faced__gt": 0} if role == "pitcher" else {"plate_appearances__gt": 0}
+    return _model_league_comparison_rows(
+        stats,
+        model,
+        metric_specs,
+        "進階投球" if role == "pitcher" else "進階打擊",
+        qualification_filters,
+    )
+
+
+def _fielding_league_comparison_rows(stats) -> list[dict]:
+    comparisons = []
+    for stat in stats:
+        metric_specs = (
+            CATCHER_FIELDING_COMPARISON_METRICS
+            if stat.position == "C"
+            else FIELDING_COMPARISON_METRICS
+        )
+        comparisons.extend(
+            _model_league_comparison_rows(
+                [stat],
+                FieldingStat,
+                metric_specs,
+                "守備",
+                {"chances__gt": 0},
+                position_specific=True,
+            )
+        )
+    return comparisons
+
+
+def _advanced_stats_queryset(
+    player: Player,
+    role: str,
+    start_year: int | None = None,
+    end_year: int | None = None,
+):
+    model = AdvancedPitchingStat if role == "pitcher" else AdvancedBattingStat
+    queryset = model.objects.filter(player=player)
+    if start_year is not None:
+        queryset = queryset.filter(season__gte=start_year)
+    if end_year is not None:
+        queryset = queryset.filter(season__lte=end_year)
+    return queryset.order_by("-season", "team_no")
 
 
 def _advanced_stats_rows(
@@ -503,14 +617,8 @@ def _advanced_stats_rows(
     end_year: int | None = None,
     limit: int | None = None,
 ):
-    model = AdvancedPitchingStat if role == "pitcher" else AdvancedBattingStat
     serializer = _advanced_pitching_row if role == "pitcher" else _advanced_batting_row
-    queryset = model.objects.filter(player=player)
-    if start_year is not None:
-        queryset = queryset.filter(season__gte=start_year)
-    if end_year is not None:
-        queryset = queryset.filter(season__lte=end_year)
-    queryset = queryset.order_by("-season", "team_no")
+    queryset = _advanced_stats_queryset(player, role, start_year=start_year, end_year=end_year)
     if limit:
         queryset = queryset[:limit]
     return [serializer(stat) for stat in queryset]
@@ -524,14 +632,13 @@ def _fielding_positions(position: str) -> tuple[str, ...]:
     return (position,)
 
 
-def _fielding_stats_rows(
+def _fielding_stats_queryset(
     player: Player,
     start_year: int | None = None,
     end_year: int | None = None,
-    limit: int | None = None,
 ):
     if not player.position or player.position == "DH":
-        return []
+        return FieldingStat.objects.none()
 
     queryset = FieldingStat.objects.filter(
         player=player,
@@ -541,7 +648,16 @@ def _fielding_stats_rows(
         queryset = queryset.filter(season__gte=start_year)
     if end_year is not None:
         queryset = queryset.filter(season__lte=end_year)
-    queryset = queryset.order_by("-season", "position", "team_no")
+    return queryset.order_by("-season", "position", "team_no")
+
+
+def _fielding_stats_rows(
+    player: Player,
+    start_year: int | None = None,
+    end_year: int | None = None,
+    limit: int | None = None,
+):
+    queryset = _fielding_stats_queryset(player, start_year=start_year, end_year=end_year)
     if limit:
         queryset = queryset[:limit]
     return [_fielding_row(stat) for stat in queryset]
@@ -630,11 +746,18 @@ def player_stats_api(request):
             player_data["stat_windows"] = _training_stat_windows(player, role, start_year, end_year)
         else:
             stats = list(_stats_queryset(player, role)[:12])
+            advanced_stats = list(_advanced_stats_queryset(player, role)[:12])
+            fielding_stats = list(_fielding_stats_queryset(player)[:12])
             serializer = _pitching_row if role == "pitcher" else _batting_row
+            advanced_serializer = _advanced_pitching_row if role == "pitcher" else _advanced_batting_row
             player_data["stats"] = [serializer(stat) for stat in stats]
-            player_data["league_comparisons"] = _league_comparison_rows(stats, role)
-            player_data["advanced_stats"] = _advanced_stats_rows(player, role, limit=12)
-            player_data["fielding_stats"] = _fielding_stats_rows(player, limit=12)
+            player_data["league_comparisons"] = (
+                _league_comparison_rows(stats, role)
+                + _advanced_league_comparison_rows(advanced_stats, role)
+                + _fielding_league_comparison_rows(fielding_stats)
+            )
+            player_data["advanced_stats"] = [advanced_serializer(stat) for stat in advanced_stats]
+            player_data["fielding_stats"] = [_fielding_row(stat) for stat in fielding_stats]
             player_data["contracts"] = [
                 _contract_row(contract)
                 for contract in ContractSalary.objects.filter(player=player)
