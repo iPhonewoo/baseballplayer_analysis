@@ -57,6 +57,9 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 
 - 依投手或野手提供可選 feature。
 - 支援簽約年年齡、年均出賽量、年均打數、守備率、捕手阻殺率與守位類別 feature。
+- 打者可使用官方進階數據 BABIP、ISO、P/PA、BB/PA、K/PA、HR/PA 與 BB/K。
+- 投手可使用被打 BABIP、被 OBP/SLG/OPS、K/9、BB/9、HR/9、H/9、K/BB、K-BB%、Whiff%、好球率、每局用球與優質先發。
+- Feature 清單會依守位調整：捕手提供阻殺率、其他守位不提供阻殺率、DH 不提供守備 feature。
 - 建立訓練資料集。
 - 訓練隨機森林模型。
 - 回傳 R2、MAE、RMSE、feature importance 與訓練建議。
@@ -76,7 +79,7 @@ CPBL 球員與成績爬蟲。負責解析 CPBL 球隊頁、球員資料與年度
 
 ### `baseball_data/views.py`
 
-提供訓練模型頁面與 API。前端可以選擇投手或野手、選擇已有合約的球員、選擇 feature，並送出訓練請求。
+提供訓練模型頁面與 API。前端可以依守位選擇已有合約的球員與對應 feature，並送出訓練請求；球員查詢會依球員守位顯示打者或投手的一般及官方進階年度數據。
 
 主要 API：
 

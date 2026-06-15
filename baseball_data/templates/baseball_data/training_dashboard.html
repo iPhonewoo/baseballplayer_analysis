@@ -178,6 +178,23 @@
       background: #fbfcfd;
     }
 
+    .feature-group {
+      display: grid;
+      gap: 4px;
+    }
+
+    .feature-group + .feature-group {
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+    }
+
+    .feature-group-title {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 8px;
+    }
+
     .query-list {
       max-height: 520px;
     }
@@ -687,17 +704,28 @@
       `).join("");
       trainingPosition.disabled = state.role === "pitcher";
       const defaults = new Set(defaultFeatures[state.role]);
-      featureList.innerHTML = state.features.map((feature) => `
-        <label class="option-row">
-          <input type="checkbox" value="${feature.key}" ${defaults.has(feature.key) ? "checked" : ""}>
-            <span>
-              <span class="option-title">
-                <span>${feature.label}</span>
-                <span>${feature.direction_label}</span>
+      const groupedFeatures = state.features.reduce((groups, feature) => {
+        const group = feature.group || "其他";
+        if (!groups[group]) groups[group] = [];
+        groups[group].push(feature);
+        return groups;
+      }, {});
+      featureList.innerHTML = Object.entries(groupedFeatures).map(([group, features]) => `
+        <div class="feature-group">
+          <div class="feature-group-title">${group}</div>
+          ${features.map((feature) => `
+            <label class="option-row">
+              <input type="checkbox" value="${feature.key}" ${defaults.has(feature.key) ? "checked" : ""}>
+              <span>
+                <span class="option-title">
+                  <span>${feature.label}</span>
+                  <span>${feature.direction_label}</span>
+                </span>
+                <span class="option-meta">${feature.description}</span>
               </span>
-              <span class="option-meta">${feature.description}</span>
-            </span>
-        </label>
+            </label>
+          `).join("")}
+        </div>
       `).join("");
       selectAllFeaturesBtn.disabled = state.features.length === 0;
       clearFeaturesBtn.disabled = state.features.length === 0;
@@ -833,6 +861,79 @@
       `;
     }
 
+    function advancedHitterStatsTable(rows, emptyLabel) {
+      if (!rows.length) {
+        return `<div class="subtle">${emptyLabel}</div>`;
+      }
+      return `
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>年</th><th>所屬球隊</th><th>BABIP</th><th>ISO</th><th>P/PA</th><th>BB/PA</th><th>K/PA</th><th>HR/PA</th><th>BB/K</th><th>Swings</th><th>Whiffs</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((stat) => `
+                <tr>
+                  <td>${stat.season}</td>
+                  <td>${stat.team}</td>
+                  <td>${formatNumber(stat.babip)}</td>
+                  <td>${formatNumber(stat.isolated_power)}</td>
+                  <td>${formatNumber(stat.pitches_per_plate_appearance)}</td>
+                  <td>${formatNumber(stat.walks_per_plate_appearance)}</td>
+                  <td>${formatNumber(stat.strikeouts_per_plate_appearance)}</td>
+                  <td>${formatNumber(stat.home_runs_per_plate_appearance)}</td>
+                  <td>${formatNumber(stat.walks_per_strikeout)}</td>
+                  <td>${formatNumber(stat.total_swings)}</td>
+                  <td>${formatNumber(stat.swing_and_misses)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function advancedPitcherStatsTable(rows, emptyLabel) {
+      if (!rows.length) {
+        return `<div class="subtle">${emptyLabel}</div>`;
+      }
+      return `
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>年</th><th>所屬球隊</th><th>BABIP</th><th>OBP-A</th><th>SLG-A</th><th>OPS-A</th><th>K/9</th><th>BB/9</th><th>HR/9</th><th>H/9</th><th>K/BB</th><th>K-BB%</th><th>Whiff%</th><th>Strike%</th><th>P/IP</th><th>QS</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map((stat) => `
+                <tr>
+                  <td>${stat.season}</td>
+                  <td>${stat.team}</td>
+                  <td>${formatNumber(stat.babip)}</td>
+                  <td>${formatNumber(stat.obp_against)}</td>
+                  <td>${formatNumber(stat.slg_against)}</td>
+                  <td>${formatNumber(stat.ops_against)}</td>
+                  <td>${formatNumber(stat.strikeouts_per_nine)}</td>
+                  <td>${formatNumber(stat.walks_per_nine)}</td>
+                  <td>${formatNumber(stat.home_runs_per_nine)}</td>
+                  <td>${formatNumber(stat.hits_per_nine)}</td>
+                  <td>${formatNumber(stat.strikeout_walk_ratio)}</td>
+                  <td>${formatNumber(stat.strikeout_minus_walk_percentage)}</td>
+                  <td>${formatNumber(stat.whiff_percentage)}</td>
+                  <td>${formatNumber(stat.strike_percentage)}</td>
+                  <td>${formatNumber(stat.pitches_per_inning)}</td>
+                  <td>${formatNumber(stat.quality_starts)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
     function contractSummary(contract) {
       const parts = [
         `簽約年 ${contract.signing_year || "未知"}`,
@@ -876,6 +977,10 @@
                     ${state.role === "pitcher"
                       ? pitcherStatsTable(window.stats, `${player.name} 在 ${window.history_start}-${window.history_end} 沒有可顯示的投球成績。`)
                       : hitterStatsTable(window.stats, `${player.name} 在 ${window.history_start}-${window.history_end} 沒有可顯示的打擊成績。`)}
+                    <div class="subtle">官方進階數據</div>
+                    ${state.role === "pitcher"
+                      ? advancedPitcherStatsTable(window.advanced_stats || [], `${player.name} 在此期間沒有投手進階數據。`)
+                      : advancedHitterStatsTable(window.advanced_stats || [], `${player.name} 在此期間沒有打者進階數據。`)}
                   </div>
                 `).join("")
                 : `<div class="subtle">${player.name} 在目前簽約年份範圍內沒有可顯示的合約資料。</div>`}
@@ -1065,7 +1170,7 @@
                 <span>${player.name}</span>
                 <span>${player.position}</span>
               </span>
-              <span class="option-meta">${player.team || "無球隊"} · ${player.stat_count} 筆成績 · ${player.contract_count} 份合約</span>
+              <span class="option-meta">${player.team || "無球隊"} · ${player.stat_count} 筆年度成績 · ${player.contract_count} 份合約</span>
             </span>
           </label>
         `).join("")
@@ -1122,6 +1227,12 @@
             ${role === "pitcher"
               ? pitcherStatsTable(player.stats || [], `${player.name} 目前沒有可顯示的投球成績。`)
               : hitterStatsTable(player.stats || [], `${player.name} 目前沒有可顯示的打擊成績。`)}
+          </div>
+          <div class="detail-block">
+            <h3 class="section-title">官方進階數據</h3>
+            ${role === "pitcher"
+              ? advancedPitcherStatsTable(player.advanced_stats || [], `${player.name} 目前沒有可顯示的投手進階數據。`)
+              : advancedHitterStatsTable(player.advanced_stats || [], `${player.name} 目前沒有可顯示的打者進階數據。`)}
           </div>
           <div class="detail-block">
             <h3 class="section-title">合約內容</h3>

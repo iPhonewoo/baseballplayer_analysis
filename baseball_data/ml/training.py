@@ -9,7 +9,15 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import train_test_split
 
-from baseball_data.models import BattingStat, ContractSalary, FieldingStat, PitchingStat, Player
+from baseball_data.models import (
+    AdvancedBattingStat,
+    AdvancedPitchingStat,
+    BattingStat,
+    ContractSalary,
+    FieldingStat,
+    PitchingStat,
+    Player,
+)
 
 
 MIN_YEAR = 2010
@@ -29,6 +37,7 @@ class FeatureSpec:
     strategy: str = "summary"
     default_value: float | None = None
     direction_label: str = ""
+    group: str = "基本成績"
 
 
 HITTER_FEATURES = {
@@ -44,9 +53,16 @@ HITTER_FEATURES = {
     "hrs": FeatureSpec("hrs", "HR", "全壘打，五年平均越高代表長打薪資籌碼越強。", True, 25),
     "rbi": FeatureSpec("rbi", "RBI", "打點，會受棒次與隊友影響，但仍可反映產能。", True, 80),
     "stolen_bases": FeatureSpec("stolen_bases", "SB", "盜壘，速度型球員可加分，但通常不如 OPS+/WAR 穩定。", True, 20),
-    "fielding_pct": FeatureSpec("fielding_pct", "守備率", "簽約年前五年守備率，缺少守備資料時會以 0 補入，需搭配守位一起解讀。", True, 0.980, source="fielding", default_value=0.0),
-    "caught_stealing_pct": FeatureSpec("caught_stealing_pct", "捕手阻殺率", "捕手簽約年前五年的阻殺率；沒有盜壘嘗試資料時會以 0 補入。", True, 0.250, source="catcher_fielding", default_value=0.0),
-    "position": FeatureSpec("position", "守位", "以 one-hot 類別欄位表示球員守位，協助模型區分不同守備位置的薪資市場。", None, 1, source="position", strategy="one_hot", direction_label="類別欄位"),
+    "babip": FeatureSpec("babip", "BABIP", "場內球形成安打的比率，可輔助觀察擊球結果與運氣，.300 左右常接近聯盟平均。", True, 0.300, source="advanced_batting", group="進階打擊"),
+    "isolated_power": FeatureSpec("isolated_power", "ISO", "純長打能力指標，越高代表長打產出越強，.180 以上通常具備不錯長打能力。", True, 0.180, source="advanced_batting", group="進階打擊"),
+    "pitches_per_plate_appearance": FeatureSpec("pitches_per_plate_appearance", "P/PA", "每打席平均用球數，較高通常代表選球與消耗投手能力較好。", True, 4.0, source="advanced_batting", group="進階打擊"),
+    "walks_per_plate_appearance": FeatureSpec("walks_per_plate_appearance", "BB/PA", "每打席保送率，越高代表選球與上壘能力越好。", True, 0.090, source="advanced_batting", group="進階打擊"),
+    "strikeouts_per_plate_appearance": FeatureSpec("strikeouts_per_plate_appearance", "K/PA", "每打席三振率，通常越低越能穩定把球打進場內。", False, 0.200, source="advanced_batting", group="進階打擊"),
+    "home_runs_per_plate_appearance": FeatureSpec("home_runs_per_plate_appearance", "HR/PA", "每打席全壘打率，越高代表全壘打產能越強。", True, 0.040, source="advanced_batting", group="進階打擊"),
+    "walks_per_strikeout": FeatureSpec("walks_per_strikeout", "BB/K", "保送與三振比，越高通常代表打席控制能力越好。", True, 0.500, source="advanced_batting", group="進階打擊"),
+    "fielding_pct": FeatureSpec("fielding_pct", "守備率", "簽約年前五年守備率，缺少守備資料時會以 0 補入，需搭配守位一起解讀。", True, 0.980, source="fielding", default_value=0.0, group="守備"),
+    "caught_stealing_pct": FeatureSpec("caught_stealing_pct", "捕手阻殺率", "捕手簽約年前五年的阻殺率；沒有盜壘嘗試資料時會以 0 補入。", True, 0.250, source="catcher_fielding", default_value=0.0, group="捕手守備"),
+    "position": FeatureSpec("position", "守位", "以 one-hot 類別欄位表示球員守位，協助模型區分不同守備位置的薪資市場。", None, 1, source="position", strategy="one_hot", direction_label="類別欄位", group="基本資料"),
 }
 
 PITCHER_FEATURES = {
@@ -60,6 +76,20 @@ PITCHER_FEATURES = {
     "innings_pitched": FeatureSpec("innings_pitched", "IP", "投球局數，越高代表健康與耐用度越好，先發投手 160 局以上很有價值。", True, 160),
     "wins": FeatureSpec("wins", "W", "勝投，受球隊影響很大，適合輔助使用。", True, 12),
     "saves": FeatureSpec("saves", "SV", "救援成功，適合後援投手評估。", True, 25),
+    "pitching_babip": FeatureSpec("babip", "被打 BABIP", "投手被打進場內球形成安打的比率，通常越低越好，但也會受守備與運氣影響。", False, 0.290, source="advanced_pitching", group="進階投球"),
+    "obp_against": FeatureSpec("obp_against", "被上壘率", "對手面對該投手的上壘率，越低越能限制上壘。", False, 0.310, source="advanced_pitching", group="進階投球"),
+    "slg_against": FeatureSpec("slg_against", "被長打率", "對手面對該投手的長打率，越低代表壓制長打能力越好。", False, 0.390, source="advanced_pitching", group="進階投球"),
+    "ops_against": FeatureSpec("ops_against", "被 OPS", "對手面對該投手的 OPS，越低代表整體壓制力越好。", False, 0.700, source="advanced_pitching", group="進階投球"),
+    "strikeouts_per_nine": FeatureSpec("strikeouts_per_nine", "K/9", "每九局三振數，越高代表製造出局與壓制能力越強。", True, 9.0, source="advanced_pitching", group="進階投球"),
+    "walks_per_nine": FeatureSpec("walks_per_nine", "BB/9", "每九局保送數，越低代表控球越穩定。", False, 3.0, source="advanced_pitching", group="進階投球"),
+    "home_runs_per_nine": FeatureSpec("home_runs_per_nine", "HR/9", "每九局被全壘打數，越低代表限制長打能力越好。", False, 1.1, source="advanced_pitching", group="進階投球"),
+    "hits_per_nine": FeatureSpec("hits_per_nine", "H/9", "每九局被安打數，越低代表不容易被擊出安打。", False, 8.0, source="advanced_pitching", group="進階投球"),
+    "strikeout_walk_ratio": FeatureSpec("strikeout_walk_ratio", "K/BB", "三振保送比，越高代表壓制力與控球的組合越好。", True, 3.0, source="advanced_pitching", group="進階投球"),
+    "strikeout_minus_walk_percentage": FeatureSpec("strikeout_minus_walk_percentage", "K-BB%", "三振率減保送率，越高通常代表投手可控能力越強。", True, 0.180, source="advanced_pitching", group="進階投球"),
+    "whiff_percentage": FeatureSpec("whiff_percentage", "Whiff%", "揮空率，越高代表球威或欺騙性越強。", True, 0.250, source="advanced_pitching", group="進階投球"),
+    "strike_percentage": FeatureSpec("strike_percentage", "Strike%", "好球率，過低通常代表控球風險；需搭配揮空率一起判讀。", True, 0.640, source="advanced_pitching", group="進階投球"),
+    "pitches_per_inning": FeatureSpec("pitches_per_inning", "P/IP", "每局平均用球數，越低通常代表投球效率較好。", False, 16.0, source="advanced_pitching", group="進階投球"),
+    "quality_starts": FeatureSpec("quality_starts", "QS", "優質先發場次，主要適合先發投手評估。", True, 15, source="advanced_pitching", group="先發投手"),
 }
 
 HITTER_POSITION_FEATURES = ("C", "1B", "2B", "3B", "SS", "LF", "CF", "RF", "OF", "IF", "DH")
@@ -132,6 +162,7 @@ def get_feature_options(role: str, position: str = "") -> list[dict]:
             or ("越高越好" if spec.higher_is_better else "越低越好"),
             "good_value": spec.good_value,
             "unit": spec.unit,
+            "group": spec.group,
         }
         for key, spec in get_feature_specs(role, position).items()
     ]
@@ -182,9 +213,23 @@ def _representative_stats(stats, role: str):
             selected.append(total_row)
             continue
         if role == "pitcher":
-            selected.append(max(season_rows, key=lambda row: _as_float(row.innings_pitched) or 0))
+            selected.append(
+                max(
+                    season_rows,
+                    key=lambda row: _as_float(getattr(row, "innings_pitched", None))
+                    or getattr(row, "batters_faced", 0)
+                    or 0,
+                )
+            )
         else:
-            selected.append(max(season_rows, key=lambda row: row.plate_appearances or row.at_bats or 0))
+            selected.append(
+                max(
+                    season_rows,
+                    key=lambda row: getattr(row, "plate_appearances", 0)
+                    or getattr(row, "at_bats", 0)
+                    or 0,
+                )
+            )
     return selected
 
 
@@ -200,6 +245,14 @@ def _history_fielding_stats(player: Player, contract_year: int):
     start = contract_year - HISTORY_YEARS
     end = contract_year - 1
     return list(FieldingStat.objects.filter(player=player, season__gte=start, season__lte=end).order_by("season", "position"))
+
+
+def _history_advanced_stats(player: Player, contract_year: int, role: str):
+    start = contract_year - HISTORY_YEARS
+    end = contract_year - 1
+    model = AdvancedPitchingStat if role == "pitcher" else AdvancedBattingStat
+    stats = model.objects.filter(player=player, season__gte=start, season__lte=end)
+    return _representative_stats(stats, role)
 
 
 def _age_at_contract_year(player: Player, contract_year: int) -> float | None:
@@ -295,6 +348,7 @@ def _append_numeric_feature(
 def _feature_vector(
     player: Player,
     stats,
+    advanced_stats,
     fielding_stats: list[FieldingStat],
     contract_year: int,
     selected_features: list[str],
@@ -322,6 +376,15 @@ def _feature_vector(
 
         if spec.source in {"fielding", "catcher_fielding"}:
             season_values = _fielding_feature_values(fielding_stats, spec.source, spec.default_value)
+            _append_numeric_feature(values, columns, feature, spec, season_values)
+            continue
+
+        if spec.source in {"advanced_batting", "advanced_pitching"}:
+            season_values = []
+            for stat in advanced_stats:
+                value = _as_float(getattr(stat, spec.field, None))
+                if value is not None:
+                    season_values.append(value)
             _append_numeric_feature(values, columns, feature, spec, season_values)
             continue
 
@@ -397,10 +460,13 @@ def build_training_dataset(
             continue
 
         fielding_stats = _history_fielding_stats(contract.player, contract_year)
+        needs_advanced = any(specs[feature].source.startswith("advanced_") for feature in selected_features)
+        advanced_stats = _history_advanced_stats(contract.player, contract_year, role) if needs_advanced else []
         try:
             features, columns = _feature_vector(
                 contract.player,
                 stats,
+                advanced_stats,
                 fielding_stats,
                 contract_year,
                 selected_features,

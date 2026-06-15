@@ -1098,6 +1098,86 @@ class TrainingModelTests(TestCase):
                 position="RF",
             )
 
+    def test_training_dataset_uses_position_specific_advanced_stats(self):
+        hitter = self._create_hitter_with_contract("Advanced", "Shortstop", Decimal("110000000.00"))
+        hitter.position = "SS"
+        hitter.save(update_fields=["position"])
+        for index, season in enumerate(range(2019, 2024), start=1):
+            AdvancedBattingStat.objects.create(
+                player=hitter,
+                season=season,
+                team_no="TOT",
+                plate_appearances=500,
+                babip=Decimal("0.300") + Decimal(index) / Decimal("1000"),
+                isolated_power=Decimal("0.180") + Decimal(index) / Decimal("1000"),
+                pitches_per_plate_appearance=Decimal("4.000") + Decimal(index) / Decimal("100"),
+            )
+
+        hitter_dataset = build_training_dataset(
+            role="hitter",
+            player_ids=[hitter.id],
+            selected_features=["babip", "isolated_power", "pitches_per_plate_appearance"],
+            position="SS",
+        )
+
+        self.assertIn("babip_avg_5yr", hitter_dataset["feature_columns"])
+        self.assertIn("isolated_power_last_year", hitter_dataset["feature_columns"])
+        self.assertIn("pitches_per_plate_appearance_best_5yr", hitter_dataset["feature_columns"])
+
+        nationality = Nationality.objects.create(name="Japan", code="JP-ADV")
+        team = Team.objects.create(name="Advanced Pitching Team")
+        pitcher = Player.objects.create(
+            first_name="Advanced",
+            last_name="Pitcher",
+            position="P",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            birth_date=date(1994, 4, 1),
+            reference_url="mlbstatsapi://player/900001-advanced-training",
+        )
+        for index, season in enumerate(range(2019, 2024), start=1):
+            PitchingStat.objects.create(
+                player=pitcher,
+                season=season,
+                team_no="TOT",
+                innings_pitched=Decimal("160.0"),
+                era=Decimal("3.200"),
+            )
+            AdvancedPitchingStat.objects.create(
+                player=pitcher,
+                season=season,
+                team_no="TOT",
+                batters_faced=650,
+                strikeouts_per_nine=Decimal("9.000") + Decimal(index) / Decimal("10"),
+                walks_per_nine=Decimal("2.500"),
+                whiff_percentage=Decimal("0.270") + Decimal(index) / Decimal("1000"),
+                quality_starts=15 + index,
+            )
+        ContractSalary.objects.create(
+            player=pitcher,
+            team=team,
+            season=2024,
+            signing_year=2024,
+            salary=Decimal("20000000.00"),
+            total_value=Decimal("100000000.00"),
+            contract_years=5,
+            annual_average_value=Decimal("20000000.00"),
+            currency="USD",
+        )
+
+        pitcher_dataset = build_training_dataset(
+            role="pitcher",
+            player_ids=[pitcher.id],
+            selected_features=["strikeouts_per_nine", "walks_per_nine", "whiff_percentage", "quality_starts"],
+            position="P",
+        )
+
+        self.assertIn("strikeouts_per_nine_avg_5yr", pitcher_dataset["feature_columns"])
+        self.assertIn("walks_per_nine_best_5yr", pitcher_dataset["feature_columns"])
+        self.assertIn("whiff_percentage_last_year", pitcher_dataset["feature_columns"])
+        self.assertIn("quality_starts_avg_5yr", pitcher_dataset["feature_columns"])
+
     def test_training_advice_warns_when_selected_feature_has_no_signal(self):
         player_one = self._create_hitter_with_contract("Zero", "War", Decimal("100000000.00"))
         player_two = self._create_hitter_with_contract("Flat", "War", Decimal("140000000.00"))
@@ -1447,16 +1527,19 @@ class TrainingViewTests(TestCase):
         catcher = self.client.get("/api/features/?role=hitter&position=C")
         shortstop = self.client.get("/api/features/?role=hitter&position=SS")
         designated_hitter = self.client.get("/api/features/?role=hitter&position=DH")
+        pitcher = self.client.get("/api/features/?role=pitcher&position=P")
 
         self.assertEqual(all_hitters.status_code, 200)
         self.assertEqual(catcher.status_code, 200)
         self.assertEqual(shortstop.status_code, 200)
         self.assertEqual(designated_hitter.status_code, 200)
+        self.assertEqual(pitcher.status_code, 200)
 
         all_keys = {feature["key"] for feature in all_hitters.json()["features"]}
         catcher_keys = {feature["key"] for feature in catcher.json()["features"]}
         shortstop_keys = {feature["key"] for feature in shortstop.json()["features"]}
         designated_hitter_keys = {feature["key"] for feature in designated_hitter.json()["features"]}
+        pitcher_keys = {feature["key"] for feature in pitcher.json()["features"]}
 
         self.assertIn("position", all_keys)
         self.assertNotIn("caught_stealing_pct", all_keys)
@@ -1469,6 +1552,15 @@ class TrainingViewTests(TestCase):
         self.assertNotIn("fielding_pct", designated_hitter_keys)
         self.assertNotIn("caught_stealing_pct", designated_hitter_keys)
         self.assertNotIn("position", designated_hitter_keys)
+        self.assertIn("babip", catcher_keys)
+        self.assertIn("isolated_power", shortstop_keys)
+        self.assertIn("walks_per_strikeout", designated_hitter_keys)
+        self.assertIn("strikeouts_per_nine", pitcher_keys)
+        self.assertIn("whiff_percentage", pitcher_keys)
+        self.assertIn("quality_starts", pitcher_keys)
+        feature_groups = {feature["group"] for feature in catcher.json()["features"]}
+        self.assertIn("進階打擊", feature_groups)
+        self.assertIn("捕手守備", feature_groups)
 
     def test_contract_players_api_filters_by_position(self):
         nationality = Nationality.objects.create(name="United States", code="US")
@@ -1597,6 +1689,17 @@ class TrainingViewTests(TestCase):
             rbi=108,
             stolen_bases=31,
         )
+        AdvancedBattingStat.objects.create(
+            player=player,
+            season=2025,
+            team_no="KC",
+            team_name="Kansas City Royals",
+            plate_appearances=700,
+            babip=Decimal("0.3210"),
+            isolated_power=Decimal("0.2320"),
+            pitches_per_plate_appearance=Decimal("4.1100"),
+            walks_per_strikeout=Decimal("0.6200"),
+        )
 
         response = self.client.get(f"/api/player-stats/?role=hitter&player_ids={player.id}")
 
@@ -1605,6 +1708,10 @@ class TrainingViewTests(TestCase):
         self.assertEqual(payload["players"][0]["name"], "Bobby Witt Jr.")
         self.assertEqual(payload["players"][0]["stats"][0]["season"], 2025)
         self.assertEqual(payload["players"][0]["stats"][0]["ops"], 0.865)
+        advanced = payload["players"][0]["advanced_stats"][0]
+        self.assertEqual(advanced["season"], 2025)
+        self.assertEqual(advanced["babip"], 0.321)
+        self.assertEqual(advanced["isolated_power"], 0.232)
 
     def test_player_stats_api_training_mode_returns_five_years_before_signing(self):
         nationality = Nationality.objects.create(name="United States", code="US")
@@ -1639,6 +1746,15 @@ class TrainingViewTests(TestCase):
                 plate_appearances=620,
                 ops=Decimal("0.800"),
             )
+            AdvancedBattingStat.objects.create(
+                player=player,
+                season=season,
+                team_no="KC",
+                team_name="Kansas City Royals",
+                plate_appearances=620,
+                babip=Decimal("0.3000"),
+                isolated_power=Decimal("0.1900"),
+            )
 
         response = self.client.get(
             f"/api/player-stats/?mode=training&role=hitter&start_year=2025&end_year=2025&player_ids={player.id}"
@@ -1649,6 +1765,7 @@ class TrainingViewTests(TestCase):
         self.assertEqual(window["history_start"], 2020)
         self.assertEqual(window["history_end"], 2024)
         self.assertEqual([row["season"] for row in window["stats"]], [2024, 2023, 2022, 2021, 2020])
+        self.assertEqual([row["season"] for row in window["advanced_stats"]], [2024, 2023, 2022, 2021, 2020])
 
     def test_player_stats_api_returns_selected_pitcher_stats(self):
         nationality = Nationality.objects.create(name="Japan", code="JP")
@@ -1679,6 +1796,18 @@ class TrainingViewTests(TestCase):
             war=Decimal("3.40"),
             k=150,
         )
+        AdvancedPitchingStat.objects.create(
+            player=player,
+            season=2025,
+            team_no="LAD",
+            team_name="Los Angeles Dodgers",
+            batters_faced=450,
+            babip=Decimal("0.2760"),
+            strikeouts_per_nine=Decimal("12.0300"),
+            walks_per_nine=Decimal("2.0100"),
+            whiff_percentage=Decimal("0.3350"),
+            quality_starts=12,
+        )
 
         response = self.client.get(f"/api/player-stats/?role=pitcher&player_ids={player.id}")
 
@@ -1687,6 +1816,9 @@ class TrainingViewTests(TestCase):
         self.assertEqual(payload["players"][0]["name"], "Shohei Ohtani")
         self.assertEqual(payload["players"][0]["stats"][0]["innings_pitched"], 112.1)
         self.assertEqual(payload["players"][0]["stats"][0]["k"], 150)
+        advanced = payload["players"][0]["advanced_stats"][0]
+        self.assertEqual(advanced["strikeouts_per_nine"], 12.03)
+        self.assertEqual(advanced["whiff_percentage"], 0.335)
 
     def test_player_search_api_filters_by_team_position_and_query(self):
         nationality = Nationality.objects.create(name="United States", code="US")

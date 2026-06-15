@@ -7,7 +7,15 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from baseball_data.ml.training import get_feature_options, get_position_options, train_salary_model
-from baseball_data.models import BattingStat, ContractSalary, PitchingStat, Player, Team
+from baseball_data.models import (
+    AdvancedBattingStat,
+    AdvancedPitchingStat,
+    BattingStat,
+    ContractSalary,
+    PitchingStat,
+    Player,
+    Team,
+)
 
 
 @ensure_csrf_cookie
@@ -212,6 +220,49 @@ def _pitching_row(stat: PitchingStat) -> dict:
     }
 
 
+def _optional_number(value) -> float | int | None:
+    if value is None:
+        return None
+    return float(value)
+
+
+def _advanced_batting_row(stat: AdvancedBattingStat) -> dict:
+    return {
+        "season": stat.season,
+        "team": stat.team_name or stat.team_no,
+        "babip": _optional_number(stat.babip),
+        "isolated_power": _optional_number(stat.isolated_power),
+        "pitches_per_plate_appearance": _optional_number(stat.pitches_per_plate_appearance),
+        "walks_per_plate_appearance": _optional_number(stat.walks_per_plate_appearance),
+        "strikeouts_per_plate_appearance": _optional_number(stat.strikeouts_per_plate_appearance),
+        "home_runs_per_plate_appearance": _optional_number(stat.home_runs_per_plate_appearance),
+        "walks_per_strikeout": _optional_number(stat.walks_per_strikeout),
+        "total_swings": stat.total_swings,
+        "swing_and_misses": stat.swing_and_misses,
+    }
+
+
+def _advanced_pitching_row(stat: AdvancedPitchingStat) -> dict:
+    return {
+        "season": stat.season,
+        "team": stat.team_name or stat.team_no,
+        "babip": _optional_number(stat.babip),
+        "obp_against": _optional_number(stat.obp_against),
+        "slg_against": _optional_number(stat.slg_against),
+        "ops_against": _optional_number(stat.ops_against),
+        "strikeouts_per_nine": _optional_number(stat.strikeouts_per_nine),
+        "walks_per_nine": _optional_number(stat.walks_per_nine),
+        "home_runs_per_nine": _optional_number(stat.home_runs_per_nine),
+        "hits_per_nine": _optional_number(stat.hits_per_nine),
+        "strikeout_walk_ratio": _optional_number(stat.strikeout_walk_ratio),
+        "strikeout_minus_walk_percentage": _optional_number(stat.strikeout_minus_walk_percentage),
+        "whiff_percentage": _optional_number(stat.whiff_percentage),
+        "strike_percentage": _optional_number(stat.strike_percentage),
+        "pitches_per_inning": _optional_number(stat.pitches_per_inning),
+        "quality_starts": stat.quality_starts,
+    }
+
+
 def _money(value) -> float | None:
     return float(value) if value is not None else None
 
@@ -251,6 +302,26 @@ def _stats_rows(player: Player, role: str, start_year: int | None = None, end_ye
     return [serializer(stat) for stat in queryset]
 
 
+def _advanced_stats_rows(
+    player: Player,
+    role: str,
+    start_year: int | None = None,
+    end_year: int | None = None,
+    limit: int | None = None,
+):
+    model = AdvancedPitchingStat if role == "pitcher" else AdvancedBattingStat
+    serializer = _advanced_pitching_row if role == "pitcher" else _advanced_batting_row
+    queryset = model.objects.filter(player=player)
+    if start_year is not None:
+        queryset = queryset.filter(season__gte=start_year)
+    if end_year is not None:
+        queryset = queryset.filter(season__lte=end_year)
+    queryset = queryset.order_by("-season", "team_no")
+    if limit:
+        queryset = queryset[:limit]
+    return [serializer(stat) for stat in queryset]
+
+
 def _training_stat_windows(player: Player, role: str, start_year: int, end_year: int) -> list[dict]:
     windows = []
     contracts = ContractSalary.objects.filter(
@@ -270,6 +341,12 @@ def _training_stat_windows(player: Player, role: str, start_year: int, end_year:
                 "history_start": history_start,
                 "history_end": history_end,
                 "stats": _stats_rows(player, role, start_year=history_start, end_year=history_end),
+                "advanced_stats": _advanced_stats_rows(
+                    player,
+                    role,
+                    start_year=history_start,
+                    end_year=history_end,
+                ),
             }
         )
     return windows
@@ -317,6 +394,7 @@ def player_stats_api(request):
             player_data["stat_windows"] = _training_stat_windows(player, role, start_year, end_year)
         else:
             player_data["stats"] = _stats_rows(player, role, limit=12)
+            player_data["advanced_stats"] = _advanced_stats_rows(player, role, limit=12)
             player_data["contracts"] = [
                 _contract_row(contract)
                 for contract in ContractSalary.objects.filter(player=player)
