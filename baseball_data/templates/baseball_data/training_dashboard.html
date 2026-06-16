@@ -713,6 +713,8 @@
       selectedPlayerId: null,
       loadedFilters: false,
       comparisonMode: "average",
+      expandedYears: false,
+      expandedComparisons: false,
       detailData: null,
     };
 
@@ -1377,7 +1379,7 @@
 
     function leagueComparisonTable(comparisons) {
       if (!comparisons.length) {
-        return `<div class="subtle">目前沒有可用的 AL／NL 年度基準，請先重新同步 MLB 一般年度成績。</div>`;
+        return `<div class="subtle">目前沒有可用的 AL／NL 年度基準。可能原因是該球員年度成績仍是聯盟未知、該年度 PA/IP/守備機會為 0，或資料尚未完成 migrate 與重新同步。</div>`;
       }
       const benchmarkKey = queryState.comparisonMode === "pr80" ? "pr80" : "league_average";
       const benchmarkLabel = queryState.comparisonMode === "pr80" ? "聯盟 PR80" : "聯盟平均";
@@ -1403,6 +1405,24 @@
           </table>
         </div>
       `;
+    }
+
+    function rowsForYears(rows, years) {
+      const allowedYears = new Set(years);
+      return rows.filter((row) => allowedYears.has(row.season));
+    }
+
+    function queryStatYears(player) {
+      return [...new Set([
+        ...(player.stats || []).map((row) => row.season),
+        ...(player.advanced_stats || []).map((row) => row.season),
+        ...(player.fielding_stats || []).map((row) => row.season),
+      ])].sort((left, right) => right - left);
+    }
+
+    function queryComparisonYears(comparisons) {
+      return [...new Set(comparisons.map((row) => row.season))]
+        .sort((left, right) => right - left);
     }
 
     function leagueComparisonSection(comparisons) {
@@ -1462,6 +1482,20 @@
       }
       const player = data.players[0];
       const role = player.position === "P" ? "pitcher" : "hitter";
+      const statYears = queryStatYears(player);
+      const visibleStatYears = queryState.expandedYears ? statYears : statYears.slice(0, 3);
+      const hiddenStatYearCount = Math.max(statYears.length - 3, 0);
+      const stats = rowsForYears(player.stats || [], visibleStatYears);
+      const advancedStats = rowsForYears(player.advanced_stats || [], visibleStatYears);
+      const fieldingStats = rowsForYears(player.fielding_stats || [], visibleStatYears);
+      const comparisons = [...(player.league_comparisons || [])]
+        .sort((left, right) => right.season - left.season);
+      const comparisonYears = queryComparisonYears(comparisons);
+      const visibleComparisonYears = queryState.expandedComparisons
+        ? comparisonYears
+        : comparisonYears.slice(0, 1);
+      const visibleComparisons = rowsForYears(comparisons, visibleComparisonYears);
+      const hiddenComparisonYearCount = Math.max(comparisonYears.length - 1, 0);
       queryEmptyState.style.display = "none";
       queryDetail.hidden = false;
       queryDetail.innerHTML = `
@@ -1470,25 +1504,35 @@
           <div class="detail-block">
             <h3 class="section-title">年度成績</h3>
             ${role === "pitcher"
-              ? pitcherStatsTable(player.stats || [], `${player.name} 目前沒有可顯示的投球成績。`)
-              : hitterStatsTable(player.stats || [], `${player.name} 目前沒有可顯示的打擊成績。`)}
-          </div>
-          <div class="detail-block">
-            ${leagueComparisonSection(player.league_comparisons || [])}
+              ? pitcherStatsTable(stats, `${player.name} 目前沒有可顯示的投球成績。`)
+              : hitterStatsTable(stats, `${player.name} 目前沒有可顯示的打擊成績。`)}
           </div>
           <div class="detail-block">
             <h3 class="section-title">官方進階數據</h3>
             ${role === "pitcher"
-              ? advancedPitcherStatsTable(player.advanced_stats || [], `${player.name} 目前沒有可顯示的投手進階數據。`)
-              : advancedHitterStatsTable(player.advanced_stats || [], `${player.name} 目前沒有可顯示的打者進階數據。`)}
+              ? advancedPitcherStatsTable(advancedStats, `${player.name} 目前沒有可顯示的投手進階數據。`)
+              : advancedHitterStatsTable(advancedStats, `${player.name} 目前沒有可顯示的打者進階數據。`)}
           </div>
           <div class="detail-block">
             <h3 class="section-title">年度守備成績</h3>
             ${fieldingStatsTable(
-              player.fielding_stats || [],
+              fieldingStats,
               player.position,
               `${player.name} 目前沒有符合主要守位的守備成績。`,
             )}
+          </div>
+          ${hiddenStatYearCount > 0 ? `
+            <button class="secondary-btn" type="button" data-toggle-query-years aria-expanded="${queryState.expandedYears}">
+              ${queryState.expandedYears ? "收合年度成績" : `查看更多年度（另 ${hiddenStatYearCount} 年）`}
+            </button>
+          ` : ""}
+          <div class="detail-block">
+            ${leagueComparisonSection(visibleComparisons)}
+            ${hiddenComparisonYearCount > 0 ? `
+              <button class="secondary-btn" type="button" data-toggle-query-comparisons aria-expanded="${queryState.expandedComparisons}">
+                ${queryState.expandedComparisons ? "收合聯盟比較" : `查看更多聯盟比較（另 ${hiddenComparisonYearCount} 年）`}
+              </button>
+            ` : ""}
           </div>
           <div class="detail-block">
             <h3 class="section-title">合約內容</h3>
@@ -1502,6 +1546,20 @@
           renderQueryDetail(queryState.detailData);
         });
       });
+      const yearsToggle = queryDetail.querySelector("[data-toggle-query-years]");
+      if (yearsToggle) {
+        yearsToggle.addEventListener("click", () => {
+          queryState.expandedYears = !queryState.expandedYears;
+          renderQueryDetail(queryState.detailData);
+        });
+      }
+      const comparisonsToggle = queryDetail.querySelector("[data-toggle-query-comparisons]");
+      if (comparisonsToggle) {
+        comparisonsToggle.addEventListener("click", () => {
+          queryState.expandedComparisons = !queryState.expandedComparisons;
+          renderQueryDetail(queryState.detailData);
+        });
+      }
     }
 
     async function loadQueryDetail(playerId) {
@@ -1511,6 +1569,8 @@
         return;
       }
       const role = player.position === "P" ? "pitcher" : "hitter";
+      queryState.expandedYears = false;
+      queryState.expandedComparisons = false;
       const params = new URLSearchParams({
         mode: "query",
         role,

@@ -1888,6 +1888,151 @@ class TrainingViewTests(TestCase):
         self.assertIn("進階打擊", comparison_groups)
         self.assertIn("守備", comparison_groups)
 
+    def test_player_stats_api_combines_team_splits_into_one_row_per_season(self):
+        nationality = Nationality.objects.create(name="United States", code="US")
+        team = Team.objects.create(name="New York Yankees", mlb_league=Team.MLBLeague.AMERICAN)
+        player = Player.objects.create(
+            first_name="Traded",
+            last_name="Hitter",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            reference_url="mlbstatsapi://player/799001-splits",
+        )
+        for team_no, team_name, at_bats, hits, total_bases, plate_appearances in (
+            ("NYY", "New York Yankees", 100, 30, 50, 115),
+            ("LAD", "Los Angeles Dodgers", 200, 50, 90, 225),
+        ):
+            BattingStat.objects.create(
+                player=player,
+                season=2025,
+                team_no=team_no,
+                team_name=team_name,
+                mlb_league=(
+                    Team.MLBLeague.AMERICAN
+                    if team_no == "NYY"
+                    else Team.MLBLeague.NATIONAL
+                ),
+                games=60,
+                plate_appearances=plate_appearances,
+                at_bats=at_bats,
+                hits=hits,
+                total_bases=total_bases,
+                walks=10,
+                sacrifice_fly=2,
+                hrs=5,
+                rbi=20,
+            )
+            AdvancedBattingStat.objects.create(
+                player=player,
+                season=2025,
+                team_no=team_no,
+                team_name=team_name,
+                mlb_league=(
+                    Team.MLBLeague.AMERICAN
+                    if team_no == "NYY"
+                    else Team.MLBLeague.NATIONAL
+                ),
+                plate_appearances=plate_appearances,
+                babip=Decimal("0.3000") if team_no == "NYY" else Decimal("0.3300"),
+                total_swings=200,
+                swing_and_misses=40,
+            )
+            FieldingStat.objects.create(
+                player=player,
+                season=2025,
+                team_no=team_no,
+                team_name=team_name,
+                mlb_league=(
+                    Team.MLBLeague.AMERICAN
+                    if team_no == "NYY"
+                    else Team.MLBLeague.NATIONAL
+                ),
+                position="SS",
+                games=60,
+                chances=150,
+                putouts=50,
+                assists=95,
+                errors=5,
+            )
+
+        response = self.client.get(f"/api/player-stats/?role=hitter&player_ids={player.id}")
+
+        self.assertEqual(response.status_code, 200)
+        player_data = response.json()["players"][0]
+        self.assertEqual(len(player_data["stats"]), 1)
+        self.assertEqual(player_data["stats"][0]["season"], 2025)
+        self.assertEqual(player_data["stats"][0]["games"], 120)
+        self.assertEqual(player_data["stats"][0]["avg"], 0.267)
+        self.assertEqual(player_data["stats"][0]["team"], "Los Angeles Dodgers / New York Yankees")
+        self.assertEqual(len(player_data["advanced_stats"]), 1)
+        self.assertEqual(player_data["advanced_stats"][0]["total_swings"], 400)
+        self.assertEqual(len(player_data["fielding_stats"]), 1)
+        self.assertEqual(player_data["fielding_stats"][0]["chances"], 300)
+
+    def test_player_stats_api_uses_team_league_when_stat_league_is_unknown(self):
+        nationality = Nationality.objects.create(name="United States", code="US")
+        team = Team.objects.create(name="New York Yankees", mlb_league=Team.MLBLeague.AMERICAN)
+        player = Player.objects.create(
+            first_name="Legacy",
+            last_name="Row",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            reference_url="mlbstatsapi://player/799002-legacy",
+        )
+        BattingStat.objects.create(
+            player=player,
+            season=2024,
+            team_no="NYY",
+            team_name="New York Yankees",
+            mlb_league=Team.MLBLeague.UNKNOWN,
+            games=120,
+            plate_appearances=500,
+            at_bats=450,
+            hits=135,
+            total_bases=220,
+            avg=Decimal("0.300"),
+            obp=Decimal("0.360"),
+            slg=Decimal("0.489"),
+            ops=Decimal("0.849"),
+            ops_plus=125,
+        )
+        comparison_player = Player.objects.create(
+            first_name="Legacy",
+            last_name="Comparison",
+            position="SS",
+            league="MLB",
+            nationality=nationality,
+            team=team,
+            reference_url="mlbstatsapi://player/799003-legacy-comparison",
+        )
+        BattingStat.objects.create(
+            player=comparison_player,
+            season=2024,
+            team_no="NYY",
+            team_name="New York Yankees",
+            mlb_league=Team.MLBLeague.UNKNOWN,
+            games=100,
+            plate_appearances=400,
+            avg=Decimal("0.250"),
+            obp=Decimal("0.320"),
+            slg=Decimal("0.410"),
+            ops=Decimal("0.730"),
+            ops_plus=100,
+        )
+
+        response = self.client.get(f"/api/player-stats/?role=hitter&player_ids={player.id}")
+
+        self.assertEqual(response.status_code, 200)
+        comparisons = response.json()["players"][0]["league_comparisons"]
+        self.assertTrue(comparisons)
+        self.assertEqual(comparisons[0]["mlb_league"], Team.MLBLeague.AMERICAN)
+        avg_metric = next(metric for metric in comparisons[0]["metrics"] if metric["key"] == "avg")
+        self.assertEqual(avg_metric["league_average"], 0.275)
+
     def test_player_stats_api_training_mode_returns_five_years_before_signing(self):
         nationality = Nationality.objects.create(name="United States", code="US")
         team = Team.objects.create(name="Kansas City Royals")
@@ -1904,6 +2049,17 @@ class TrainingViewTests(TestCase):
             player=player,
             team=team,
             season=2026,
+            signing_year=2025,
+            salary=Decimal("25000000.00"),
+            total_value=Decimal("250000000.00"),
+            contract_years=10,
+            annual_average_value=Decimal("25000000.00"),
+            currency="USD",
+        )
+        ContractSalary.objects.create(
+            player=player,
+            team=team,
+            season=2027,
             signing_year=2025,
             salary=Decimal("25000000.00"),
             total_value=Decimal("250000000.00"),
@@ -2201,6 +2357,10 @@ class TrainingViewTests(TestCase):
         self.assertIn("previewPageSize: 2", content)
         self.assertIn("查看更多（另", content)
         self.assertIn('data-toggle-windows="${player.id}"', content)
+        self.assertIn("expandedYears: false", content)
+        self.assertIn("expandedComparisons: false", content)
+        self.assertIn("查看更多年度（另", content)
+        self.assertIn("查看更多聯盟比較（另", content)
         self.assertIn("較大的預測誤差", content)
         self.assertNotIn("Feature 解讀", content)
         self.assertNotIn("大錯", content)

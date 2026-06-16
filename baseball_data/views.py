@@ -449,12 +449,157 @@ def _stats_queryset(player: Player, role: str, start_year: int | None = None, en
     return queryset.order_by("-season", "team_no")
 
 
+def _records_by_season(records) -> list[tuple[int, list]]:
+    grouped = {}
+    for record in records:
+        grouped.setdefault(record.season, []).append(record)
+    return sorted(grouped.items(), reverse=True)
+
+
+def _source_records(records: list, preserve_field: str | None = None) -> list:
+    aggregate_team_numbers = {"", "0", "MLB", "TOT", "TOTAL", "-"}
+    aggregate_rows = [
+        record
+        for record in records
+        if str(getattr(record, "team_no", "")).upper() in aggregate_team_numbers
+    ]
+    if not aggregate_rows:
+        return records
+    if not preserve_field:
+        return aggregate_rows[:1]
+    preserved = {}
+    for record in aggregate_rows:
+        preserved.setdefault(getattr(record, preserve_field, ""), record)
+    return list(preserved.values())
+
+
+def _annual_team_label(records: list) -> str:
+    teams = list(dict.fromkeys(record.team_name or record.team_no for record in records if record.team_name or record.team_no))
+    return " / ".join(teams)
+
+
+def _annual_league(records: list) -> tuple[str, str]:
+    leagues = list(
+        dict.fromkeys(
+            record.mlb_league
+            for record in records
+            if record.mlb_league != Team.MLBLeague.UNKNOWN
+        )
+    )
+    if len(leagues) == 1:
+        return leagues[0], MLB_LEAGUE_LABELS[leagues[0]]
+    if len(leagues) > 1:
+        return "MULTI", "跨聯盟"
+    return Team.MLBLeague.UNKNOWN, MLB_LEAGUE_LABELS[Team.MLBLeague.UNKNOWN]
+
+
+def _safe_ratio(numerator, denominator) -> float:
+    return round(float(numerator) / float(denominator), 3) if denominator else 0.0
+
+
+def _weighted_value(records: list, value_field: str, weight_field: str) -> float | None:
+    weighted_total = 0.0
+    total_weight = 0.0
+    fallback_values = []
+    for record in records:
+        value = getattr(record, value_field, None)
+        if value is None:
+            continue
+        number = float(value)
+        fallback_values.append(number)
+        weight = float(getattr(record, weight_field, None) or 0)
+        if weight > 0:
+            weighted_total += number * weight
+            total_weight += weight
+    if total_weight:
+        return round(weighted_total / total_weight, 4)
+    return round(mean(fallback_values), 4) if fallback_values else None
+
+
+def _aggregate_batting_season(season: int, records: list[BattingStat]) -> dict:
+    records = _source_records(records)
+    if len(records) == 1:
+        return _batting_row(records[0])
+    totals = {
+        field: sum(getattr(record, field) or 0 for record in records)
+        for field in (
+            "games", "plate_appearances", "at_bats", "hits", "total_bases", "walks",
+            "hit_by_pitch", "sacrifice_fly", "hrs", "rbi", "stolen_bases",
+        )
+    }
+    league, league_label = _annual_league(records)
+    obp_denominator = totals["at_bats"] + totals["walks"] + totals["hit_by_pitch"] + totals["sacrifice_fly"]
+    return {
+        "season": season,
+        "team": _annual_team_label(records),
+        "mlb_league": league,
+        "mlb_league_label": league_label,
+        "games": totals["games"],
+        "plate_appearances": totals["plate_appearances"],
+        "avg": _safe_ratio(totals["hits"], totals["at_bats"]),
+        "obp": _safe_ratio(totals["hits"] + totals["walks"] + totals["hit_by_pitch"], obp_denominator),
+        "slg": _safe_ratio(totals["total_bases"], totals["at_bats"]),
+        "ops": round(
+            _safe_ratio(totals["hits"] + totals["walks"] + totals["hit_by_pitch"], obp_denominator)
+            + _safe_ratio(totals["total_bases"], totals["at_bats"]),
+            3,
+        ),
+        "ops_plus": round(_weighted_value(records, "ops_plus", "plate_appearances") or 0),
+        "war": round(sum(float(record.war or 0) for record in records), 2),
+        "hrs": totals["hrs"],
+        "rbi": totals["rbi"],
+        "stolen_bases": totals["stolen_bases"],
+    }
+
+
+def _innings_to_outs(value) -> int:
+    text = str(value or 0)
+    whole, _, fraction = text.partition(".")
+    return int(whole) * 3 + min(int((fraction or "0")[:1]), 2)
+
+
+def _outs_to_innings(outs: int) -> float:
+    return float(f"{outs // 3}.{outs % 3}")
+
+
+def _aggregate_pitching_season(season: int, records: list[PitchingStat]) -> dict:
+    records = _source_records(records)
+    if len(records) == 1:
+        return _pitching_row(records[0])
+    totals = {
+        field: sum(getattr(record, field) or 0 for record in records)
+        for field in (
+            "games", "starts", "wins", "loses", "saves", "hits_allowed", "walks",
+            "earned_runs", "batters_faced", "k",
+        )
+    }
+    innings_outs = sum(_innings_to_outs(record.innings_pitched) for record in records)
+    innings = innings_outs / 3
+    league, league_label = _annual_league(records)
+    return {
+        "season": season,
+        "team": _annual_team_label(records),
+        "mlb_league": league,
+        "mlb_league_label": league_label,
+        "games": totals["games"],
+        "starts": totals["starts"],
+        "innings_pitched": _outs_to_innings(innings_outs),
+        "wins": totals["wins"],
+        "loses": totals["loses"],
+        "saves": totals["saves"],
+        "era": round((totals["earned_runs"] * 9) / innings, 3) if innings else 0.0,
+        "era_plus": round(_weighted_value(records, "era_plus", "batters_faced") or 0),
+        "whip": round((totals["walks"] + totals["hits_allowed"]) / innings, 3) if innings else 0.0,
+        "war": round(sum(float(record.war or 0) for record in records), 2),
+        "k": totals["k"],
+    }
+
+
 def _stats_rows(player: Player, role: str, start_year: int | None = None, end_year: int | None = None, limit: int | None = None):
-    serializer = _pitching_row if role == "pitcher" else _batting_row
     queryset = _stats_queryset(player, role, start_year=start_year, end_year=end_year)
-    if limit:
-        queryset = queryset[:limit]
-    return [serializer(stat) for stat in queryset]
+    aggregator = _aggregate_pitching_season if role == "pitcher" else _aggregate_batting_season
+    rows = [aggregator(season, records) for season, records in _records_by_season(queryset)]
+    return rows[:limit] if limit else rows
 
 
 def _percentile(values: list[float], percentile: float) -> float | None:
@@ -478,6 +623,35 @@ def _comparison_value(value) -> float | None:
     return float(value)
 
 
+def _team_names_for_league(league: str) -> tuple[str, ...]:
+    return tuple(
+        Team.objects.filter(mlb_league=league)
+        .exclude(name="")
+        .values_list("name", flat=True)
+    )
+
+
+def _record_mlb_league(record) -> str:
+    if record.mlb_league != Team.MLBLeague.UNKNOWN:
+        return record.mlb_league
+
+    if record.team_name:
+        team_league = (
+            Team.objects.filter(name=record.team_name)
+            .exclude(mlb_league=Team.MLBLeague.UNKNOWN)
+            .values_list("mlb_league", flat=True)
+            .first()
+        )
+        if team_league:
+            return team_league
+
+    player_team = getattr(getattr(record, "player", None), "team", None)
+    if player_team and player_team.mlb_league != Team.MLBLeague.UNKNOWN:
+        return player_team.mlb_league
+
+    return Team.MLBLeague.UNKNOWN
+
+
 def _model_league_comparison_rows(
     records,
     model,
@@ -490,7 +664,7 @@ def _model_league_comparison_rows(
     comparisons = []
 
     for record in records:
-        league = record.mlb_league
+        league = _record_mlb_league(record)
         if league == Team.MLBLeague.UNKNOWN:
             continue
         position = record.position if position_specific else ""
@@ -498,8 +672,13 @@ def _model_league_comparison_rows(
         if cache_key not in cache:
             queryset = model.objects.filter(
                 season=record.season,
-                mlb_league=league,
                 **qualification_filters,
+            ).filter(
+                Q(mlb_league=league)
+                | Q(
+                    mlb_league=Team.MLBLeague.UNKNOWN,
+                    team_name__in=_team_names_for_league(league),
+                )
             )
             if position_specific:
                 queryset = queryset.filter(position=position)
@@ -595,6 +774,19 @@ def _fielding_league_comparison_rows(stats) -> list[dict]:
     return comparisons
 
 
+def _preferred_records_by_season(records, weight_field: str) -> list:
+    preferred = []
+    for _, season_records in _records_by_season(records):
+        source_records = _source_records(season_records)
+        preferred.append(
+            max(
+                source_records,
+                key=lambda record: float(getattr(record, weight_field, None) or 0),
+            )
+        )
+    return preferred
+
+
 def _advanced_stats_queryset(
     player: Player,
     role: str,
@@ -610,6 +802,79 @@ def _advanced_stats_queryset(
     return queryset.order_by("-season", "team_no")
 
 
+def _aggregate_advanced_batting_season(
+    season: int,
+    records: list[AdvancedBattingStat],
+) -> dict:
+    records = _source_records(records)
+    if len(records) == 1:
+        return _advanced_batting_row(records[0])
+    league, league_label = _annual_league(records)
+    weighted_fields = (
+        "babip",
+        "isolated_power",
+        "pitches_per_plate_appearance",
+        "walks_per_plate_appearance",
+        "strikeouts_per_plate_appearance",
+        "home_runs_per_plate_appearance",
+        "walks_per_strikeout",
+    )
+    row = {
+        "season": season,
+        "team": _annual_team_label(records),
+        "mlb_league": league,
+        "mlb_league_label": league_label,
+        "total_swings": sum(record.total_swings or 0 for record in records),
+        "swing_and_misses": sum(record.swing_and_misses or 0 for record in records),
+    }
+    row.update(
+        {
+            field: _weighted_value(records, field, "plate_appearances")
+            for field in weighted_fields
+        }
+    )
+    return row
+
+
+def _aggregate_advanced_pitching_season(
+    season: int,
+    records: list[AdvancedPitchingStat],
+) -> dict:
+    records = _source_records(records)
+    if len(records) == 1:
+        return _advanced_pitching_row(records[0])
+    league, league_label = _annual_league(records)
+    weighted_fields = (
+        "babip",
+        "obp_against",
+        "slg_against",
+        "ops_against",
+        "strikeouts_per_nine",
+        "walks_per_nine",
+        "home_runs_per_nine",
+        "hits_per_nine",
+        "strikeout_walk_ratio",
+        "strikeout_minus_walk_percentage",
+        "whiff_percentage",
+        "strike_percentage",
+        "pitches_per_inning",
+    )
+    row = {
+        "season": season,
+        "team": _annual_team_label(records),
+        "mlb_league": league,
+        "mlb_league_label": league_label,
+        "quality_starts": sum(record.quality_starts or 0 for record in records),
+    }
+    row.update(
+        {
+            field: _weighted_value(records, field, "batters_faced")
+            for field in weighted_fields
+        }
+    )
+    return row
+
+
 def _advanced_stats_rows(
     player: Player,
     role: str,
@@ -617,11 +882,14 @@ def _advanced_stats_rows(
     end_year: int | None = None,
     limit: int | None = None,
 ):
-    serializer = _advanced_pitching_row if role == "pitcher" else _advanced_batting_row
     queryset = _advanced_stats_queryset(player, role, start_year=start_year, end_year=end_year)
-    if limit:
-        queryset = queryset[:limit]
-    return [serializer(stat) for stat in queryset]
+    aggregator = (
+        _aggregate_advanced_pitching_season
+        if role == "pitcher"
+        else _aggregate_advanced_batting_season
+    )
+    rows = [aggregator(season, records) for season, records in _records_by_season(queryset)]
+    return rows[:limit] if limit else rows
 
 
 def _fielding_positions(position: str) -> tuple[str, ...]:
@@ -651,6 +919,33 @@ def _fielding_stats_queryset(
     return queryset.order_by("-season", "position", "team_no")
 
 
+def _aggregate_fielding_season(season: int, records: list[FieldingStat]) -> dict:
+    records = _source_records(records, preserve_field="position")
+    if len(records) == 1:
+        return _fielding_row(records[0])
+    league, league_label = _annual_league(records)
+    totals = {
+        field: sum(getattr(record, field) or 0 for record in records)
+        for field in (
+            "chances", "putouts", "assists", "errors", "double_plays", "triple_plays",
+            "passed_balls", "caught_stealing", "stolen_bases_allowed",
+        )
+    }
+    steal_attempts = totals["caught_stealing"] + totals["stolen_bases_allowed"]
+    positions = list(dict.fromkeys(record.position for record in records if record.position))
+    return {
+        "season": season,
+        "team": _annual_team_label(records),
+        "mlb_league": league,
+        "mlb_league_label": league_label,
+        "position": " / ".join(positions),
+        "games": max((record.games for record in records), default=0),
+        **totals,
+        "caught_stealing_pct": _safe_ratio(totals["caught_stealing"], steal_attempts),
+        "fielding_pct": _safe_ratio(totals["putouts"] + totals["assists"], totals["chances"]),
+    }
+
+
 def _fielding_stats_rows(
     player: Player,
     start_year: int | None = None,
@@ -658,13 +953,16 @@ def _fielding_stats_rows(
     limit: int | None = None,
 ):
     queryset = _fielding_stats_queryset(player, start_year=start_year, end_year=end_year)
-    if limit:
-        queryset = queryset[:limit]
-    return [_fielding_row(stat) for stat in queryset]
+    rows = [
+        _aggregate_fielding_season(season, records)
+        for season, records in _records_by_season(queryset)
+    ]
+    return rows[:limit] if limit else rows
 
 
 def _training_stat_windows(player: Player, role: str, start_year: int, end_year: int) -> list[dict]:
     windows = []
+    seen_signing_years = set()
     contracts = ContractSalary.objects.filter(
         player=player,
         signing_year__gte=start_year,
@@ -672,8 +970,9 @@ def _training_stat_windows(player: Player, role: str, start_year: int, end_year:
     ).select_related("team").order_by("-signing_year", "-season")
 
     for contract in contracts:
-        if not contract.signing_year:
+        if not contract.signing_year or contract.signing_year in seen_signing_years:
             continue
+        seen_signing_years.add(contract.signing_year)
         history_start = contract.signing_year - 5
         history_end = contract.signing_year - 1
         windows.append(
@@ -745,19 +1044,26 @@ def player_stats_api(request):
         if mode == "training":
             player_data["stat_windows"] = _training_stat_windows(player, role, start_year, end_year)
         else:
-            stats = list(_stats_queryset(player, role)[:12])
-            advanced_stats = list(_advanced_stats_queryset(player, role)[:12])
-            fielding_stats = list(_fielding_stats_queryset(player)[:12])
-            serializer = _pitching_row if role == "pitcher" else _batting_row
-            advanced_serializer = _advanced_pitching_row if role == "pitcher" else _advanced_batting_row
-            player_data["stats"] = [serializer(stat) for stat in stats]
-            player_data["league_comparisons"] = (
-                _league_comparison_rows(stats, role)
-                + _advanced_league_comparison_rows(advanced_stats, role)
-                + _fielding_league_comparison_rows(fielding_stats)
+            stats = list(_stats_queryset(player, role))
+            advanced_stats = list(_advanced_stats_queryset(player, role))
+            fielding_stats = list(_fielding_stats_queryset(player))
+            comparison_stats = _preferred_records_by_season(
+                stats,
+                "batters_faced" if role == "pitcher" else "plate_appearances",
             )
-            player_data["advanced_stats"] = [advanced_serializer(stat) for stat in advanced_stats]
-            player_data["fielding_stats"] = [_fielding_row(stat) for stat in fielding_stats]
+            comparison_advanced_stats = _preferred_records_by_season(
+                advanced_stats,
+                "batters_faced" if role == "pitcher" else "plate_appearances",
+            )
+            comparison_fielding_stats = _preferred_records_by_season(fielding_stats, "chances")
+            player_data["stats"] = _stats_rows(player, role)
+            player_data["league_comparisons"] = (
+                _league_comparison_rows(comparison_stats, role)
+                + _advanced_league_comparison_rows(comparison_advanced_stats, role)
+                + _fielding_league_comparison_rows(comparison_fielding_stats)
+            )
+            player_data["advanced_stats"] = _advanced_stats_rows(player, role)
+            player_data["fielding_stats"] = _fielding_stats_rows(player)
             player_data["contracts"] = [
                 _contract_row(contract)
                 for contract in ContractSalary.objects.filter(player=player)
